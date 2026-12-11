@@ -427,32 +427,23 @@ def build_deep_agent(llm: Any, *, system_prompt: str, tools: list | None = None,
             )
         target_repo = rd
         from cerberus.sandbox import _acquire_backend
-        from cerberus.sandbox.local_backend import RepoLocalBackend
 
-        try:
-            cfg = get_config()
-        except Exception as cfg_err:
-            # Config failure is operator-facing: loud, then the same repo-confined
-            # degrade as an unbuildable sandbox (never a silent {} resolve).
-            print(f"[deep] config load failed ({cfg_err}); "
-                  "using the local backend", file=sys.stderr)
-            backend = RepoLocalBackend(repo_path=rd.resolve())
-        else:
-            from cerberus.config import effective_config
+        cfg = get_config()  # config failure is operator-facing: fail loud
+        from cerberus.config import effective_config
 
-            _sb_backend = str(effective_config(cfg)["sandbox"]["backend"]).strip().lower()
-            _sb_fallback = "none" if _sb_backend == "docker" else "local"
-            backend = _acquire_backend(
-                cfg, rd.resolve(), label=name or "agent", fallback=_sb_fallback,
-                refused_msg=(
-                    "[deep] sandbox backend refused ({exc}); "
-                    + ("using the local backend" if _sb_fallback == "local"
-                       else "continuing without a sandbox backend")))
-            if backend is None and _sb_fallback == "none":
-                raise SandboxBackendError(
-                    "docker sandbox backend unavailable; refusing to run "
-                    "without a repository backend (check the Docker daemon "
-                    "and image: sandbox/docker/build.sh)")
+        _sb_backend = str(effective_config(cfg)["sandbox"]["backend"]).strip().lower()
+        _sb_fallback = "none" if _sb_backend == "docker" else "local"
+        backend = _acquire_backend(
+            cfg, rd.resolve(), label=name or "agent", fallback=_sb_fallback,
+            refused_msg=(
+                "[deep] sandbox backend refused ({exc}); "
+                + ("using the local backend" if _sb_fallback == "local"
+                   else "continuing without a sandbox backend")))
+        if backend is None and _sb_fallback == "none":
+            raise SandboxBackendError(
+                "docker sandbox backend unavailable; refusing to run "
+                "without a repository backend (check the Docker daemon "
+                "and image: sandbox/docker/build.sh)")
     else:
         if root_dir:
             target_repo = Path(root_dir)

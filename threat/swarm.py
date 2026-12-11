@@ -65,54 +65,50 @@ def _llm_structured(cfg: dict, model: Any, system: str, human: str) -> Any:
     if root is None or not root.is_dir():
         raise ValueError("threat-stage repository is not a directory")
 
+    from contextlib import nullcontext
+
     from deepagents.backends.protocol import SandboxBackendProtocol
 
-    from cerberus.agents.deep import SandboxBackendError, run_structured
+    from cerberus.agents.deep import run_structured
     from cerberus.config import effective_config
-    from cerberus.sandbox import _acquire_backend, close_backend
+    from cerberus.sandbox import acquired_backend
 
     cfg = effective_config(cfg)
-    backend = None
-    if agent_name != "threat:synthesizer":
-        _sb_backend = str(cfg["sandbox"]["backend"]).strip().lower()
-        _sb_fallback = "none" if _sb_backend == "docker" else "local"
-        backend = _acquire_backend(
-            cfg, root, label=agent_name,
-            fallback=_sb_fallback,
-        )
-        if backend is None and _sb_fallback == "none":
-            raise SandboxBackendError(
-                "docker sandbox backend unavailable; refusing to run "
-                "without a repository backend (check the Docker daemon "
-                "and image: sandbox/docker/build.sh)")
+    _sb_backend = str(cfg["sandbox"]["backend"]).strip().lower()
+    _sb_fallback = "none" if _sb_backend == "docker" else "local"
+    ctx = (
+        nullcontext(None)
+        if agent_name == "threat:synthesizer"
+        else acquired_backend(cfg, root, label=agent_name, fallback=_sb_fallback)
+    )
 
-    runtime_note = "No shell tool is available; continue with static analysis."
-    if isinstance(backend, SandboxBackendProtocol):
-        network = str(getattr(backend, "network", "unknown")).lower()
-        if network == "none":
-            egress = (
-                "Network egress is disabled, so short, focused local "
-                "dynamic checks may run after inspecting their exact command."
+    with ctx as backend:
+        runtime_note = "No shell tool is available; continue with static analysis."
+        if isinstance(backend, SandboxBackendProtocol):
+            network = str(getattr(backend, "network", "unknown")).lower()
+            if network == "none":
+                egress = (
+                    "Network egress is disabled, so short, focused local "
+                    "dynamic checks may run after inspecting their exact command."
+                )
+            elif network == "balanced":
+                egress = (
+                    "Network egress is policy-restricted; do not run repository "
+                    "code, scripts, or tests. Use only read-only/static checks."
+                )
+            else:
+                egress = (
+                    "Network egress is full or unknown; do not run repository "
+                    "code, scripts, or tests. Use only read-only/static checks."
+                )
+            runtime_note = (
+                "A sandboxed `execute` tool is available. The repository mount is "
+                "read-only, with scratch space available for generated output. "
+                f"{egress} Never make network requests, install packages, "
+                "download code, or send repository data externally."
             )
-        elif network == "balanced":
-            egress = (
-                "Network egress is policy-restricted; do not run repository "
-                "code, scripts, or tests. Use only read-only/static checks."
-            )
-        else:
-            egress = (
-                "Network egress is full or unknown; do not run repository "
-                "code, scripts, or tests. Use only read-only/static checks."
-            )
-        runtime_note = (
-            "A sandboxed `execute` tool is available. The repository mount is "
-            "read-only, with scratch space available for generated output. "
-            f"{egress} Never make network requests, install packages, "
-            "download code, or send repository data externally."
-        )
-    system = f"{system}\n\nRUNTIME EXECUTION POSTURE: {runtime_note}"
+        system = f"{system}\n\nRUNTIME EXECUTION POSTURE: {runtime_note}"
 
-    try:
         _mk = _threat_mk(cfg)
         _timeout = int(cfg["timeout"])
         _retries = int(cfg["max_retries"])
@@ -131,39 +127,30 @@ def _llm_structured(cfg: dict, model: Any, system: str, human: str) -> Any:
             timeout=_timeout, max_retries=_retries,
             name=agent_name, backend=backend, root_dir=root)
         return parsed
-    finally:
-        # Closes only this stage's session, not the shared run sandbox.
-        close_backend(backend)
 
 
 def _llm_text(cfg: dict, system: str, human: str,
               root_dir: str | None = None) -> str:
-    from cerberus.agents.deep import SandboxBackendError, run_structured
+    from contextlib import nullcontext
+
+    from cerberus.agents.deep import run_structured
     from cerberus.config import effective_config
-    from cerberus.sandbox import _acquire_backend, close_backend
+    from cerberus.sandbox import acquired_backend
 
     cfg = effective_config(cfg)
     _mk = _threat_mk(cfg)
-    backend = None
-    if root_dir:
-        _sb_backend = str(cfg["sandbox"]["backend"]).strip().lower()
-        _sb_fallback = "none" if _sb_backend == "docker" else "local"
-        backend = _acquire_backend(
-            cfg, root_dir, label="threat",
-            fallback=_sb_fallback,
-        )
-        if backend is None and _sb_fallback == "none":
-            raise SandboxBackendError(
-                "docker sandbox backend unavailable; refusing to run "
-                "without a repository backend (check the Docker daemon "
-                "and image: sandbox/docker/build.sh)")
-    try:
+    _sb_backend = str(cfg["sandbox"]["backend"]).strip().lower()
+    _sb_fallback = "none" if _sb_backend == "docker" else "local"
+    ctx = (
+        acquired_backend(cfg, root_dir, label="threat", fallback=_sb_fallback)
+        if root_dir
+        else nullcontext(None)
+    )
+    with ctx as backend:
         _, text = run_structured(
             _mk, None, system, human, timeout=int(cfg["timeout"]),
             max_retries=int(cfg["max_retries"]), name="threat",
             backend=backend, root_dir=root_dir)
-    finally:
-        close_backend(backend)
     return str(text or "")
 
 
@@ -429,8 +416,8 @@ def enrich_threat(repo: str, files: list[str], signals: list[dict],
                         pass
                 return "", meta
 
-        blocks = _measured_blocks(repo, files, signals, summary or "",
-                                  vulns)
+        blocks = _measured_blocks(repo, files, signals, summary or "", vulns)
+        context_facts = measured_facts or blocks.get("context_facts", "")
         if agent_registry is not None:
             try:
                 agent_registry.transition("threat:synthesizer", "running", parent_stage="threat_model")
@@ -438,7 +425,7 @@ def enrich_threat(repo: str, files: list[str], signals: list[dict],
                 pass
 
         plan = _swarm_plan(repo, draft or "", research, history, cfg or {},
-                           measured_facts or blocks.get("context_facts", ""))
+                           context_facts)
         def _judgment(p: dict) -> int:
             return ((1 if p.get("threats") else 0)
                     + (1 if p.get("mitigations") else 0))

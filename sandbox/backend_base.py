@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 import threading
 import uuid
 from collections.abc import Callable
@@ -90,19 +89,7 @@ class SandboxShellBackend(SandboxBackendProtocol):
         t = (min(self.command_timeout, 600) if timeout is None
              else max(1, min(int(timeout), 600)))
 
-        # Start failures are tool errors at this ONE boundary: a missing CLI
-        # client and a timed-out create both reach the agent as an actionable
-        # response, keeping backend _start_locked implementations catch-free.
-        try:
-            err = self._run.ensure_started()
-        except FileNotFoundError:
-            self._run.mark_dead()
-            return ExecuteResponse(output=self._missing_binary_message(),
-                                   exit_code=None)
-        except subprocess.TimeoutExpired:
-            return ExecuteResponse(
-                output=(f"sandbox create timed out after "
-                        f"{int(self._run.CREATE_TIMEOUT)}s"), exit_code=None)
+        err = self._run.ensure_started()
         if err:
             return ExecuteResponse(output=err, exit_code=None)
 
@@ -130,9 +117,6 @@ class SandboxShellBackend(SandboxBackendProtocol):
                 f"(total {len(out)})")
             truncated = True
         return out, exit_code, truncated
-
-    def _missing_binary_message(self) -> str:
-        return (f"refused: {self._run.cli_bin!r} not found on PATH")
 
     def _recover_sandbox(self, *, command: str, marker: str, t: int,
                          out: str, exit_code: int | None, truncated: bool

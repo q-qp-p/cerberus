@@ -59,6 +59,7 @@ __all__ = [
     "container_alive",
     "create_sandbox",
     "daemon_unreachable_reason",
+    "docker_preflight",
     "exec_core",
     "get_archive",
     "kill_exec_marker",
@@ -207,13 +208,40 @@ def daemon_unreachable_reason(timeout: float = 30) -> str | None:
     """
     try:
         client_for(timeout).ping()
-    except RuntimeError as e:
-        # ``client_for`` itself: the SDK is not installed — the most common
-        # reason a local-only install reaches the docker lane at all.
+    except ModuleNotFoundError as e:
+        # ``client_for`` imports ``docker`` lazily: if the SDK is missing,
+        # report it cleanly rather than treating it as an unreachable daemon.
         return str(e)
     except Exception as e:  # ping: "an exception if the server isn't reachable"
         return _first_line(e)
     return None
+
+
+_preflight_cache: set[tuple[str, bool]] = set()
+_preflight_lock = threading.Lock()
+
+
+def docker_preflight(image: str, *, timeout: float = 30,
+                     allow_missing_image: bool = False) -> str | None:
+    """None when the daemon (and image) are ready; else a reason string.
+
+    """
+    key = (image, bool(allow_missing_image))
+    with _preflight_lock:
+        if key in _preflight_cache:
+            return None
+    reason = daemon_unreachable_reason(timeout)
+    if reason is None and not allow_missing_image:
+        try:
+            images = getattr(client_for(timeout), "images", None)
+            if images is not None:
+                images.get(image)
+        except Exception as e:
+            reason = f"image {image!r} unavailable: {_first_line(e)}"
+    if reason is None:
+        with _preflight_lock:
+            _preflight_cache.add(key)
+    return reason
 
 
 def pull_missing_image(image: str, *, platform: str | None = None) -> None:

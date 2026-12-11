@@ -56,8 +56,6 @@ def agent_env(agent_id: str) -> list[tuple[str, str]]:
 
 
 class RunSandboxBase(ABC):
-    # How long a create may take (named in the create-timeout message).
-    CREATE_TIMEOUT: float = 120
     cli_label: str = ""
 
     def __init__(self, *, repo_path: str | Path, image: str = DEFAULT_IMAGE,
@@ -86,11 +84,6 @@ class RunSandboxBase(ABC):
     @property
     def closed(self) -> bool:
         return self._closed
-
-    @property
-    @abstractmethod
-    def cli_bin(self) -> str:
-        """The container runtime client, for the not-found messages."""
 
     def ensure_started(self) -> str | None:
         with self._lock:

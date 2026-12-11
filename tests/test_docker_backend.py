@@ -911,6 +911,8 @@ def test_agent_without_explicit_backend_gets_the_shared_sandbox(repo,
     monkeypatch.setattr(sandbox_mod, "resolve_backend", spy)
     monkeypatch.setattr("cerberus.config.load_config",
                         lambda *a, **k: {"sandbox": {"backend": "docker"}})
+    monkeypatch.setattr("cerberus.sandbox.docker_channel.docker_preflight",
+                        lambda image, **kw: None)
 
     from cerberus.agents.deep import build_deep_agent
 

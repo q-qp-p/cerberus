@@ -154,10 +154,6 @@ class RunSandbox(RunSandboxBase):
                          max_output_bytes=max_output_bytes,
                          name_prefix="cerberus-sandbox-run")
 
-    @property
-    def cli_bin(self) -> str:
-        return self.docker_bin
-
     def _codegraph_shadow(self) -> str:
         """Host path of the RW ``<repo>/.codegraph`` shadow dir, or ``""``.
 
@@ -329,6 +325,7 @@ class DockerSandboxBackend(SandboxShellBackend, BaseSandbox):
                  pull_image: bool = False) -> None:
         # Validated before super(): a bad image or network must fail at construction, not inside `docker run`.
         self.image = validate_image(str(image or DEFAULT_IMAGE))
+        self.pull_image = bool(pull_image)
         self.user = str(user)
         self.memory = str(memory)
         self.cpus = str(cpus)
@@ -479,10 +476,6 @@ class DockerSandboxBackend(SandboxShellBackend, BaseSandbox):
                 out.append(FileDownloadResponse(path=path, content=content,
                                                 error=None))
         return out
-
-    def _missing_binary_message(self) -> str:
-        return (f"refused: {self.docker_bin!r} not found on PATH; "
-                "sandbox backend needs a container runtime")
 
     def _recover_sandbox(self, *, command: str, marker: str, t: int,
                          out: str, exit_code: int | None, truncated: bool

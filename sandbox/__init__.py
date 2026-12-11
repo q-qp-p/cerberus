@@ -35,12 +35,26 @@ def _acquire_backend(cfg: dict | None, root: str | Path, *, label: str,
                      fallback: str = "none",
                      refused_msg: str | None = None,
                      agent_id: str | None = None) -> Any:
-    """Resolve a backend with the harness's one fail-open ladder.
-    """
-    from cerberus.agents.deep import is_fatal_error
+    """Resolve a backend: docker mode fails closed, other modes fail open."""
+    from cerberus.agents.deep import SandboxBackendError, is_fatal_error
+    from cerberus.config import effective_config
 
     try:
-        return resolve_backend(
+        which = str(effective_config(cfg)["sandbox"]["backend"]).strip().lower()
+    except Exception:
+        which = str(_sandbox_section(cfg).get("backend", "")).strip().lower()
+    docker_mode = which == "docker"
+
+    def _raise_refused(detail: str, exc: Exception | None = None) -> Any:
+        message = ("docker sandbox backend unavailable; refusing to run "
+                   "without a repository backend (check the Docker daemon "
+                   f"and image: sandbox/docker/build.sh): {detail}")
+        if exc is None:
+            raise SandboxBackendError(message)
+        raise SandboxBackendError(message) from exc
+
+    try:
+        backend = resolve_backend(
             cfg, root,
             agent_id=agent_id or f"{label[:36]}-{uuid.uuid4().hex[:8]}")
     except Exception as exc:
@@ -53,7 +67,19 @@ def _acquire_backend(cfg: dict | None, root: str | Path, *, label: str,
                           label, exc, fallback)
         if fallback == "local":
             return RepoLocalBackend(repo_path=root)
+        if docker_mode:
+            _raise_refused(str(exc), exc)
         return None
+
+    if docker_mode and fallback == "none":
+        from cerberus.sandbox.docker_channel import docker_preflight
+
+        reason = docker_preflight(
+            str(effective_config(cfg)["sandbox"]["image"]),
+            allow_missing_image=bool(getattr(backend, "pull_image", False)))
+        if reason is not None:
+            _raise_refused(reason)
+    return backend
 
 
 @contextmanager
@@ -61,7 +87,7 @@ def acquired_backend(cfg: dict | None, root: str | Path, *, label: str,
                      fallback: str = "none",
                      refused_msg: str | None = None,
                      agent_id: str | None = None) -> Iterator[Any]:
-    """``resolve_backend`` + fail-open ladder + ``close_backend`` on exit.
+    """``resolve_backend`` + fail-closed docker guard + ``close_backend`` on exit.
 
     One implementation for the per-session copy every LLM stage used to
     hand-roll. ``close_backend`` is None-safe, so no caller needs a guard.
@@ -93,8 +119,9 @@ def _sandbox_defaults(*path: str) -> dict:
 
 
 def _coerce_int(key: str, value: Any) -> int:
-    """A garbage sandbox setting fails the resolve (callers degrade to the
-    local backend), matching validation.py's raise-at-construction contract."""
+    """A garbage sandbox setting fails the resolve (docker mode fails closed,
+    other modes degrade), matching validation.py's raise-at-construction
+    contract."""
     try:
         return int(value)
     except (TypeError, ValueError) as exc:
@@ -103,7 +130,7 @@ def _coerce_int(key: str, value: Any) -> int:
 def _coerce_bool(key: str, value: Any) -> bool:
     """Same raise-on-garbage contract as ``_coerce_int``: "1/true/yes/on" is
     True, "0/false/no/off" or empty is False, anything else fails the resolve
-    (callers degrade to the local backend)."""
+    (docker mode fails closed, other modes degrade)."""
     if isinstance(value, bool):
         return value
     text = str(value).strip().lower()

@@ -80,19 +80,13 @@ def sandbox_lane() -> str:
 
     Same ladder as the facade's ``resolve_backend``: the scan cfg's
     ``sandbox.backend`` (env escape ``SANDBOX_BACKEND`` included) over the
-    packaged default. A config LOAD failure is the same operator-facing
-    degrade deep.py applies — the local lane, never a silent ``{}`` resolve
-    that could still pick docker via env interpolation behind a broken cfg.
+    packaged default. Config LOAD failure is operator-facing and raises —
+    never a silent ``{}`` resolve that could pick the wrong lane behind a
+    broken cfg.
     """
     from cerberus.config import get_config
 
-    try:
-        cfg = get_config()
-    except Exception as cfg_err:
-        _logger.debug("sandbox lane degraded to local: config load failed: "
-                      "%s: %s", type(cfg_err).__name__, cfg_err)
-        return "local"
-    return str(cfg["sandbox"]["backend"])
+    return str(get_config()["sandbox"]["backend"])
 
 
 def _env_exports(env: dict[str, str] | None) -> str:
@@ -122,12 +116,19 @@ def _run_for(repo: str):
 def system_execute(repo: str, command: str, *, timeout: int = 300,
                    max_bytes: int | None = None,
                    env: dict[str, str] | None = None) -> ExecResult:
-    """Run one shell command in the configured lane; never raises.
+    """Run one shell command in the configured lane.
 
     Local lane: ``/bin/bash -c`` as a host subprocess with cwd=repo and a
     scrubbed environment. Docker lane: the per-repo run container's exec
     channel, with system scratch exports prepended. Output is demuxed:
     ``stdout`` carries stdout, ``stderr`` carries stderr.
+
+    Execution/infra failures once a lane is chosen are returned as
+    ``ExecResult.error``, not raised. Failures *before* execution begins
+    do raise: config load failure while resolving the lane via
+    :func:`sandbox_lane` (operator-facing; deliberately never a silent
+    fallback lane), invalid sandbox settings when constructing the docker
+    run, and ``ValueError`` for a non-exportable ``env`` key.
     """
     if sandbox_lane() != "docker":
         return _local_exec(repo, command, timeout, max_bytes, env)
@@ -158,15 +159,7 @@ def _local_exec(repo: str, command: str, timeout: int, max_bytes: int | None,
 def _docker_exec(repo: str, command: str, timeout: int, max_bytes: int | None,
                  env: dict[str, str] | None) -> ExecResult:
     run = _run_for(repo)
-    try:
-        err = run.ensure_started()
-    except FileNotFoundError:
-        run.mark_dead()
-        return ExecResult(error=f"refused: {run.cli_bin!r} not found on PATH; "
-                                "system lane needs a container runtime")
-    except subprocess.TimeoutExpired:
-        return ExecResult(error=f"sandbox create timed out after "
-                                f"{int(run.CREATE_TIMEOUT)}s")
+    err = run.ensure_started()
     if err:
         return ExecResult(error=err)
 
@@ -195,7 +188,7 @@ def _quote_argv(argv) -> str:
 def system_shell(argv, *, repo: str | None = None, timeout: int = 300,
                  max_bytes: int | None = None,
                  env: dict[str, str] | None = None) -> ShellResult:
-    """Run argv inside the lane with stdout/stderr/rc separated; never raises.
+    """Run argv inside the lane with stdout/stderr/rc separated.
 
     ``repo`` keys the run sandbox (docker lane) and is the subprocess cwd
     (local lane); default is the scan's ``TARGET_REPO``. Both lanes capture
@@ -208,6 +201,12 @@ def system_shell(argv, *, repo: str | None = None, timeout: int = 300,
     not found: <argv0>`` — the same skip-if-absent semantics the host
     ``shutil.which`` path provided. Not for agent input: argv strings are
     fixed harness literals, quoted defensively.
+
+    Infra failures during execution surface as ``ShellResult.error``
+    rather than raising. Pre-execution failures do raise — notably config
+    load failure while resolving the lane in :func:`system_execute` /
+    :func:`sandbox_lane` (see :func:`system_execute`) — as does an empty
+    ``argv`` (``IndexError`` on ``argv[0]``).
     """
     if not _MISSING_OK.match(str(argv[0])):
         return ShellResult(error=f"refused: unusable argv[0]: {argv[0]!r}")
