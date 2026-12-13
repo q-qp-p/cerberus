@@ -244,19 +244,37 @@ def regex_prefilter(target: str = ".") -> str:
     if not base.exists():
         return "(no prefilter hits)"
 
-    file_list = [(base, base.name)] if base.is_file() else list(_iter_repo_files(base))
+    file_iter = [(base, base.name)] if base.is_file() else _iter_repo_files(base)
+
+    # Pre-index include globs so per-file matching only runs fnmatch on globs
+    # that aren't simple `*.ext` or `*` patterns.
+    ext_buckets: dict[str, list[tuple[tuple[int, int], re.Pattern[str]]]] = {}
+    wildcard_buckets: list[tuple[tuple[int, int], re.Pattern[str]]] = []
+    glob_buckets: list[tuple[str, tuple[int, int], re.Pattern[str]]] = []
+    for p_idx, (_name, includes, pat) in enumerate(_COMPILED_PREFILTER):
+        for i_idx, inc in enumerate(includes):
+            key = (p_idx, i_idx)
+            if inc == "*":
+                wildcard_buckets.append((key, pat))
+            elif inc.startswith("*.") and "." not in inc[2:] and "*" not in inc[2:] and "?" not in inc[2:] and "[" not in inc[2:] and "/" not in inc[2:]:
+                ext_buckets.setdefault(inc[1:].lower(), []).append((key, pat))
+            else:
+                glob_buckets.append((inc, key, pat))
 
     per_bucket: dict[tuple[int, int], list[str]] = {}
     overflow: dict[tuple[int, int], int] = {}
     skipped_large: dict[tuple[int, int], int] = {}
     bucket_limit = 500
-    for f, rel_str in file_list:
+    for f, rel_str in file_iter:
         fname = f.name
-        active: list[tuple[int, int, re.Pattern[str]]] = []
-        for p_idx, (_name, includes, pat) in enumerate(_COMPILED_PREFILTER):
-            for i_idx, inc in enumerate(includes):
-                if inc == "*" or fnmatch.fnmatch(fname, inc) or fnmatch.fnmatch(rel_str, inc):
-                    active.append(((p_idx, i_idx), pat))
+        dot = fname.rfind(".")
+        ext = fname[dot:].lower() if dot != -1 else ""
+        active = list(wildcard_buckets)
+        if ext:
+            active.extend(ext_buckets.get(ext, ()))
+        for inc, key, pat in glob_buckets:
+            if fnmatch.fnmatch(fname, inc) or fnmatch.fnmatch(rel_str, inc):
+                active.append((key, pat))
         if not active:
             continue
         try:

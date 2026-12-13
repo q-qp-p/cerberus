@@ -373,7 +373,7 @@ def _run_unit(unit: dict, repo: str, files: list[str], candidates: list[dict],
     with acquired_backend(cfg, repo, label=f"unit-{name}") as backend:
         if backend is None:
             print(f"[hunters] {name}: no sandbox backend; "
-                  "falling back to the builder default")
+                  "continuing with the builder default")
         rec_lim = int(effective_config(cfg)["recursion_limit"])
         try:
             agent = build_unit_hunter_agent(name, model_kwargs, focus, repo=repo,
@@ -446,7 +446,7 @@ def _run_system_pass(repo: str, files: list[str], findings: list[dict],
     with acquired_backend(cfg, repo, label="system-pass") as backend:
         if backend is None:
             print("[system-pass] no sandbox backend; "
-                  "falling back to the builder default")
+                  "continuing with the builder default")
         sys_prompt = SYSTEM_PASS_SYSTEM + sandbox_system_section(backend)
         from cerberus.agents.deep import run_structured
         from cerberus.prompts.untrusted import make_nonce, untrusted_block

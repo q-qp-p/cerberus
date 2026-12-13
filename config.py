@@ -360,13 +360,7 @@ def api_key_present(cfg: dict | None = None) -> bool:
 # are set.
 
 
-def get_reasoning_kwargs(cfg: dict, agent: str | None = None) -> dict:
-    """Thinking-effort params from the normalized cfg.
-
-    ``effort_by_agent`` (hunter, validator, triager, partitioner, threat, poc)
-    wins over the global ``effort``.
-    """
-    cfg = effective_config(cfg)
+def _reasoning_kwargs_from(cfg: dict, agent: str | None = None) -> dict:
     level = ""
     if agent:
         by = cfg.get("effort_by_agent")
@@ -379,15 +373,28 @@ def get_reasoning_kwargs(cfg: dict, agent: str | None = None) -> dict:
     return {"reasoning_effort": level}
 
 
-def effective_model(cfg: dict | None, role: str,
-                    agent: str | None = None) -> str:
-    """The model name actually used for ``agent`` under ``role``."""
-    cfg = effective_config(cfg)
+def get_reasoning_kwargs(cfg: dict, agent: str | None = None) -> dict:
+    """Thinking-effort params from the normalized cfg.
+
+    ``effort_by_agent`` (hunter, validator, triager, partitioner, threat, poc)
+    wins over the global ``effort``.
+    """
+    return _reasoning_kwargs_from(effective_config(cfg), agent)
+
+
+def _effective_model_from(cfg: dict, role: str,
+                          agent: str | None = None) -> str:
     if agent:
         agent_model = cfg.get(f"{agent}_model")
         if agent_model:
             return str(agent_model)
     return str(cfg.get(f"{role}_model") or "")
+
+
+def effective_model(cfg: dict | None, role: str,
+                    agent: str | None = None) -> str:
+    """The model name actually used for ``agent`` under ``role``."""
+    return _effective_model_from(effective_config(cfg), role, agent)
 
 
 def get_model_kwargs(cfg: dict, role: str, agent: str | None = None) -> dict:
@@ -399,7 +406,7 @@ def get_model_kwargs(cfg: dict, role: str, agent: str | None = None) -> dict:
     # back to the process profile (partial caller configs stay partial).
     caller_profile = cfg.get("model_profile") if isinstance(cfg, dict) else None
     cfg = effective_config(cfg)
-    model_name = effective_model(cfg, role, agent)
+    model_name = _effective_model_from(cfg, role, agent)
 
     role_key = (agent or role or "").upper().replace("-", "_")
     base_url = (os.environ.get(f"{role_key}_BASE_URL", "")
@@ -419,5 +426,5 @@ def get_model_kwargs(cfg: dict, role: str, agent: str | None = None) -> dict:
         "max_retries": int(cfg["max_retries"]),
         "model_profile": profile if isinstance(profile, dict) else {},
     }
-    out.update(get_reasoning_kwargs(cfg, agent or role))
+    out.update(_reasoning_kwargs_from(cfg, agent or role))
     return out

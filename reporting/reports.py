@@ -380,12 +380,12 @@ def _poc_counts(findings) -> tuple[int, int]:
     return proven, attempted
 
 
-def _counts(findings) -> dict:
+def _counts(findings, reportable: list[dict] | None = None) -> dict:
     """Header numbers, computed off the full triage record."""
     rows = list(findings or [])
     primaries = [f for f in rows if not f.get("duplicate_of")]
     fps = [f for f in primaries if f.get("status") == "fp"]
-    reportable = reportable_findings(rows)
+    reportable = reportable_findings(rows) if reportable is None else reportable
     by_sev: dict[str, int] = {}
     tier: dict[str, int] = {s: 0 for s, _ in STATUS_TITLES}
     for f in reportable:
@@ -393,7 +393,7 @@ def _counts(findings) -> dict:
         by_sev[sev] = by_sev.get(sev, 0) + 1
         status = str(f.get("status", "")).lower()
         tier[status if status in tier else "needs-review"] += 1
-    proven, attempted = _poc_counts(rows)
+    proven, attempted = _poc_counts(reportable)
     return {
         "total": len(reportable),
         "by_sev": by_sev,
@@ -442,7 +442,7 @@ def write_markdown(findings: list[dict], out: Path) -> None:
     receipts render in full."""
     rows = reportable_findings(findings)
     dupes = group_duplicates(list(findings or []))
-    c = _counts(findings)
+    c = _counts(findings, reportable=rows)
 
     lines = ["# Cerberus Report", "",
              f"**Findings:** {c['total']} actionable — {_sev_brief(c['by_sev'])}",
@@ -486,13 +486,16 @@ def write_markdown(findings: list[dict], out: Path) -> None:
     lines += matrix_rows
     lines.append("")
 
+    def _tier_rows(tier: str) -> list[dict]:
+        return ([f for f in rows if str(f.get("status", "")).lower() == "confirmed"]
+                if tier == "confirmed" else
+                [f for f in rows if str(f.get("status", "")).lower() != "confirmed"])
+
     # Table of Contents
     lines += ["## Table of Contents", ""]
     f_num = 0
     for tier, tier_title in STATUS_TITLES:
-        tier_rows = ([f for f in rows if str(f.get("status", "")).lower() == "confirmed"]
-                     if tier == "confirmed" else
-                     [f for f in rows if str(f.get("status", "")).lower() != "confirmed"])
+        tier_rows = _tier_rows(tier)
         if not tier_rows:
             continue
         tier_anchor = tier_title.lower().replace(" ", "-")
@@ -508,9 +511,7 @@ def write_markdown(findings: list[dict], out: Path) -> None:
 
     f_num = 0
     for tier, tier_title in STATUS_TITLES:
-        tier_rows = ([f for f in rows if str(f.get("status", "")).lower() == "confirmed"]
-                     if tier == "confirmed" else
-                     [f for f in rows if str(f.get("status", "")).lower() != "confirmed"])
+        tier_rows = _tier_rows(tier)
         if not tier_rows:
             continue
         tier_anchor = tier_title.lower().replace(" ", "-")
@@ -729,7 +730,7 @@ def write_html(findings: list[dict], out: Path) -> None:
     """
     rows = reportable_findings(findings)
     dupes: dict[str, list[dict]] = group_duplicates(list(findings or []))
-    c = _counts(findings)
+    c = _counts(findings, reportable=rows)
 
     _SEV_CLASS = {"critical": "sev-critical", "high": "sev-high", "medium": "sev-medium",
                   "low": "sev-low", "info": "sev-info"}
@@ -895,7 +896,7 @@ def write_html(findings: list[dict], out: Path) -> None:
     total_act = c["total"]
     crit_cnt = c["by_sev"].get("critical", 0)
     high_cnt = c["by_sev"].get("high", 0)
-    proven_cnt = _poc_counts(rows)[0]
+    proven_cnt = c["proven"]
     poc_pct = f"{round(proven_cnt / total_act * 100)}%" if total_act > 0 else "0%"
     patched_cnt = sum(1 for f in rows if _real_diff(f) or _summary(f))
 

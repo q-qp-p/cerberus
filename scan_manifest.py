@@ -3,6 +3,7 @@ lifecycle or confinement."""
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from typing import Any
 
@@ -16,39 +17,33 @@ SKIP_PARTS = frozenset({
 
 _MANIFESTS: dict[str, dict[str, Any]] = {}
 _MAX_MANIFESTS = 128
-_HASH_CHUNK = 1 << 20
 
 
 def _digest_repo(repo: str | Path) -> dict[str, Any]:
     """Fast stat-based manifest: hashes relative path, size, and mtime without
     reading file contents into memory, avoiding multi-megabyte host I/O."""
     manifest = hashlib.sha256()
-    count = 0
     base = Path(repo)
+    entries: list[tuple[str, int, int]] = []
     try:
-        for path in sorted(base.rglob("*")):
-            try:
-                rel = path.relative_to(base)
-            except ValueError:
-                continue
-            if any(part in SKIP_PARTS for part in rel.parts):
-                continue
-            try:
-                if path.is_symlink() or not path.is_file():
+        for dirpath, dirs, filenames in os.walk(base, topdown=True, followlinks=False):
+            dirs[:] = [d for d in dirs if d not in SKIP_PARTS]
+            for fname in filenames:
+                path = Path(dirpath) / fname
+                try:
+                    if path.is_symlink():
+                        continue
+                    rel = path.relative_to(base)
+                    st = path.stat()
+                    entries.append((str(rel), st.st_size, st.st_mtime_ns))
+                except (OSError, ValueError):
                     continue
-                st = path.stat()
-                manifest.update(str(rel).encode("utf-8"))
-                manifest.update(b"\0")
-                manifest.update(str(st.st_size).encode("utf-8"))
-                manifest.update(b"\0")
-                manifest.update(str(st.st_mtime_ns).encode("utf-8"))
-                manifest.update(b"\0")
-                count += 1
-            except OSError:
-                continue
     except OSError:
         pass
-    return {"manifest_hash": manifest.hexdigest(), "manifest_files": count}
+    entries.sort(key=lambda e: e[0])
+    for rel_str, size, mtime_ns in entries:
+        manifest.update(f"{rel_str}\0{size}\0{mtime_ns}\0".encode())
+    return {"manifest_hash": manifest.hexdigest(), "manifest_files": len(entries)}
 
 
 def record_scan_manifest(repo_path: str | Path) -> dict[str, Any]:

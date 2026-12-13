@@ -65,6 +65,23 @@ def _resolve_repo(repo: str | Path | None = None) -> str:
     return str(cwd)
 
 
+def _parse_runner_stdout(stdout: str, *, fallback_to_error: bool = False) -> dict:
+    """Extract the last JSON object emitted on stdout (filtering Node warnings)."""
+    for line in stdout.splitlines():
+        line_str = line.strip()
+        if line_str.startswith("{") and line_str.endswith("}"):
+            try:
+                return json.loads(line_str)
+            except Exception:
+                pass
+    if fallback_to_error:
+        try:
+            return json.loads(stdout)
+        except Exception:
+            return {"error": stdout}
+    return json.loads(stdout)
+
+
 def _run_node_runner(cmd: str, repo: str, *args: str, timeout: int = 30) -> dict:
     repo_path = _resolve_repo(repo)
     if not (Path(repo_path) / ".codegraph").is_dir():
@@ -81,18 +98,7 @@ def _run_node_runner(cmd: str, repo: str, *args: str, timeout: int = 30) -> dict
             return {"error": res.error}
         if res.exit_code != 0:
             return {"error": res.stderr.strip() or f"EXIT_{res.exit_code}"}
-        stdout = res.stdout.strip()
-        for line in stdout.splitlines():
-            line_str = line.strip()
-            if line_str.startswith("{") and line_str.endswith("}"):
-                try:
-                    return json.loads(line_str)
-                except Exception:
-                    pass
-        try:
-            return json.loads(stdout)
-        except Exception:
-            return {"error": stdout}
+        return _parse_runner_stdout(res.stdout.strip(), fallback_to_error=True)
 
     node = shutil.which("node")
     if not node:
@@ -109,16 +115,7 @@ def _run_node_runner(cmd: str, repo: str, *args: str, timeout: int = 30) -> dict
         )
         if proc.returncode != 0:
             return {"error": proc.stderr.strip() or f"EXIT_{proc.returncode}"}
-        stdout = proc.stdout.strip()
-        # Filter experimental warnings if present in stdout
-        for line in stdout.splitlines():
-            line_str = line.strip()
-            if line_str.startswith("{") and line_str.endswith("}"):
-                try:
-                    return json.loads(line_str)
-                except Exception:
-                    pass
-        return json.loads(stdout)
+        return _parse_runner_stdout(proc.stdout.strip())
     except Exception as exc:
         _logger.warning("CodeGraph native runner failed (%s): %s", cmd, exc)
         return {"error": str(exc)}

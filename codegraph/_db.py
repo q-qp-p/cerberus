@@ -289,6 +289,16 @@ def _count(conn: sqlite3.Connection, table: str, where: str = "", params: tuple 
     return int(row[0]) if row else 0
 
 
+def refs_pending(conn: sqlite3.Connection) -> int:
+    """Count of ``unresolved_refs`` still pending (0 when complete or absent)."""
+    row = _fetch_one(
+        conn,
+        "SELECT COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) "
+        "FROM unresolved_refs",
+    )
+    return int(row[0] or 0) if row is not None else 0
+
+
 def index_state(root: str = ".") -> dict:
     """What the caller needs to know before trusting graph answers.
 

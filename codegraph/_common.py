@@ -123,7 +123,8 @@ def _contained_file(root: str, file_path: str) -> Path | None:
         try:
             if cand.stat().st_size > _ts.MAX_FILE_BYTES:
                 continue
-            cand.read_bytes()  # readability probe: unreadable is a miss
+            with cand.open("rb") as fh:
+                fh.read(1)  # readability probe: unreadable is a miss
         except (OSError, ValueError):
             continue
         return cand

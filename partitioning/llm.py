@@ -154,7 +154,6 @@ def _files_signature(repo: str, files: list[str]) -> str:
 
 
 def _deterministic_baseline(repo: str, files: list[str],
-                            candidates: list[dict],
                             cfg: dict | None = None) -> list[dict]:
     """Compute, cache, and return the deterministic partition baseline."""
     cache_dir = os.path.join(repo, ".cerberus")
@@ -274,7 +273,7 @@ def run_partitioner_agent(repo: str, files: list[str], candidates: list[dict],
     timeout = int(effective_config(cfg)["timeout"])
 
     ctx = _structure_context(repo, files, candidates, threat_md=threat_md)
-    baseline = _deterministic_baseline(repo, files, candidates, cfg)
+    baseline = _deterministic_baseline(repo, files, cfg)
     msg = _build_partition_message(ctx, baseline, cfg)
 
     from pathlib import Path

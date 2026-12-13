@@ -294,6 +294,31 @@ def _walk(node):
             continue
 
 
+def _walk_pruned(root, keep):
+    """Yield nodes under *root* whose subtree can still satisfy *keep*.
+
+    *keep(node, is_root)* decides whether a popped node is yielded AND
+    descended into: a node failing the check is neither, pruning its whole
+    subtree. The root is always visited (its own keep result still gates
+    yielding and descent). Order matches :func:`_walk` restricted to kept
+    nodes. A node whose endpoints are unreadable is yielded unfiltered —
+    the pre-pruning walks visited it and its children unconditionally.
+    """
+    stack = [(root, True)]
+    while stack:
+        node, is_root = stack.pop()
+        try:
+            ok = keep(node, is_root)
+        except Exception:
+            ok = True
+        if ok:
+            yield node
+            try:
+                stack.extend((c, False) for c in reversed(list(node.children)))
+            except Exception:
+                pass
+
+
 def _best_containing(tree, line: int, wanted):
     """Deepest node whose span contains ``line`` and whose type is in ``wanted``."""
     try:
@@ -301,9 +326,7 @@ def _best_containing(tree, line: int, wanted):
     except Exception:
         return None
     best = best_span = None
-    for node in _walk(root):
-        if not _contains(node, line):
-            continue
+    for node in _walk_pruned(root, lambda n, _root: _contains(n, line)):
         if wanted is not None and node.type not in wanted:
             continue
         span = (node.end_point[0] - node.start_point[0],
@@ -349,13 +372,14 @@ def calls_in_span(tree, start_line: int, end_line: int, src: bytes) -> list[dict
         root = tree.root_node
     except Exception:
         return out
-    for node in _walk(root):
+    def _overlaps(n, _root):
+        return not ((n.end_point[0] + 1) < start or (n.start_point[0] + 1) > end)
+
+    for node in _walk_pruned(root, _overlaps):
         if node.type not in CALL_NODE_TYPES:
             continue
-        try:
-            line = node.start_point[0] + 1
-        except Exception:
-            continue
+        n_start = node.start_point[0] + 1
+        line = n_start
         if not start <= line <= end:
             continue
         callee = node.child_by_field_name("function")

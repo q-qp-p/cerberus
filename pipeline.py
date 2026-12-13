@@ -72,6 +72,7 @@ class ScanState(TypedDict, total=False):
     threat_enrich: dict
     focus: list[str]
     votes_override: int
+    cascade_override: bool | None
     triage_log: list[dict]
     tools_used: list[str]
     fanout_payloads: list[dict]
@@ -204,19 +205,9 @@ def indexer_node(state: ScanState) -> dict:
             entry["text"] = body
         signals_out.append(entry)
 
-    _tools_used = ["regex_prefilter"]
-    _add_signal("prefilter",
-                _call_tool(regex_prefilter, target=repo), keep_text=True)
+    from concurrent.futures import ThreadPoolExecutor
 
-    # No whole-repo Semgrep/OpenGrep: hunters scan their own unit files; the indexer keeps fast signals only.
-    for cid, scanner in (("secrets", secrets_scan), ("sca", sca_scan),
-                         ("iac", iac_check)):
-        raw = _call_tool(scanner, target=repo)
-        compact = raw.replace(" ", "")
-        if "binarynotfound" not in compact.lower() and '"skipped":true' not in compact:
-            _add_signal(cid, raw)
-            _tools_used.append({"secrets": "secrets_scan", "sca": "sca_scan",
-                                "iac": "iac_check"}[cid])
+    _tools_used = ["regex_prefilter"]
 
     def _codegraph_stage() -> tuple[list[tuple[str, str, bool]], list[str]]:
         from cerberus.codegraph._index import index_build, index_summary
@@ -245,11 +236,27 @@ def indexer_node(state: ScanState) -> dict:
                 used.append("get_routing_manifest")
         return extra, used
 
-    _extra, _used = runner("codegraph_signals", _codegraph_stage,
+    sast_scanners = (("secrets", secrets_scan, "secrets_scan"),
+                     ("sca", sca_scan, "sca_scan"),
+                     ("iac", iac_check, "iac_check"))
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        f_prefilter = pool.submit(_call_tool, regex_prefilter, target=repo)
+        f_sast = [(cid, tool_name, pool.submit(_call_tool, scanner, target=repo))
+                  for cid, scanner, tool_name in sast_scanners]
+        f_cg = pool.submit(runner, "codegraph_signals", _codegraph_stage,
                            default=([], []), logger=logger)
-    for cid, body, keep in _extra:
-        _add_signal(cid, body, keep_text=keep)
-    _tools_used.extend(_used)
+
+        _add_signal("prefilter", f_prefilter.result(), keep_text=True)
+        for cid, tool_name, fut in f_sast:
+            raw = fut.result()
+            compact = raw.replace(" ", "")
+            if "binarynotfound" not in compact.lower() and '"skipped":true' not in compact:
+                _add_signal(cid, raw)
+                _tools_used.append(tool_name)
+        _extra, _used = f_cg.result()
+        for cid, body, keep in _extra:
+            _add_signal(cid, body, keep_text=keep)
+        _tools_used.extend(_used)
 
     return {"files": files, "candidates": cands, "signals": signals_out,
             "tools_used": sorted(set(_tools_used))}
@@ -403,9 +410,7 @@ def hunters_router(state: ScanState, agent_registry: Any = None) -> dict:
     payload_files = list(state.get("files", []))
     payload_cands = list(state.get("candidates", []))
     threat_md = state.get("threat_model_md", "") or ""
-    _focus = state.get("focus", []) or []
-    if isinstance(_focus, str):
-        _focus = [f.strip() for f in _focus.split(",") if f.strip()]
+    _focus = _normalize_focus(state.get("focus"))
     units: list[dict] = []
     _enable_agent = effective_config(cfg).get("partition", {}).get("enable_agent", False)
     if _enable_agent:
@@ -458,6 +463,7 @@ def hunters_router(state: ScanState, agent_registry: Any = None) -> dict:
                  "files": u["files"], "candidates": payload_cands, "cfg": cfg,
                  "threat_model_md": threat_md, "focus": list(_focus),
                  "votes_override": state.get("votes_override"),
+                 "cascade_override": state.get("cascade_override"),
                  "reason": u.get("reason", "")}
                 for u in units if not u.get("name", "").startswith("vendor")]}
 
@@ -466,14 +472,16 @@ def _validate_inline(findings: list[dict], cfg: dict, threat_md: str,
                      votes: int | None, label: str,
                      repo: str | None = None,
                      cell_offset: int = 0,
-                     agent_registry: Any = None) -> list[dict]:
+                     agent_registry: Any = None,
+                     cascade: bool | None = None) -> list[dict]:
     from cerberus.agents.validator import run_validation
 
     try:
         return run_validation(findings, cfg or {}, threat_md or "", votes,
                               units=[{"name": str(label)}], max_workers=1,
                               repo=repo, cell_offset=cell_offset,
-                              agent_registry=agent_registry)
+                              agent_registry=agent_registry,
+                              cascade=cascade)
     except Exception as e:
         from cerberus.agents.deep import is_fatal_error
 
@@ -491,7 +499,7 @@ def hunter_worker(state: dict) -> dict:
     repo = state.get("repo", ".")
     files = list(state.get("files", []))
     candidates = list(state.get("candidates", []))
-    cfg = dict(state.get("cfg", {}) or {})
+    cfg = state.get("cfg") or {}
     threat_md = state.get("threat_model_md", "") or ""
     focus = state.get("focus", []) or []
     prior = state.get("prior_findings")
@@ -703,14 +711,11 @@ def validator_node(state: ScanState, agent_registry: Any = None) -> dict:
         from cerberus.agents.deep import is_fatal_error
 
         # Never drop on validator error, unless it is the operator's config.
-        if is_fatal_error(e):
-            if agent_registry is not None:
-                agent_registry.transition("validator", AgentState.failed,
-                                          parent_stage="validation", error=str(e))
-            raise
         if agent_registry is not None:
             agent_registry.transition("validator", AgentState.failed,
                                       parent_stage="validation", error=str(e))
+        if is_fatal_error(e):
+            raise
         validated = []
         for f in pending:
             fb = dict(f)
@@ -760,14 +765,11 @@ def triage_node(state: ScanState, agent_registry: Any = None) -> dict:
     except Exception as e:
         from cerberus.agents.deep import is_fatal_error
 
-        if is_fatal_error(e):
-            if agent_registry is not None:
-                agent_registry.transition("triage:1", AgentState.failed,
-                                          parent_stage="triage", error=str(e))
-            raise
         if agent_registry is not None:
             agent_registry.transition("triage:1", AgentState.failed,
                                       parent_stage="triage", error=str(e))
+        if is_fatal_error(e):
+            raise
         _stage_detail("triage",
                       f"[triage] ERROR {type(e).__name__} after "
                       f"{_time.time()-t0:.0f}s (verified untouched)")
@@ -797,7 +799,11 @@ def poc_node(state: ScanState, agent_registry: Any = None) -> dict:
 
         with acquired_backend(_cfg, repo, label="poc-generator") as backend:
             if backend is None:
-                return {}
+                from cerberus.agents.deep import SandboxBackendError
+
+                raise SandboxBackendError(
+                    "no sandbox backend available for PoC generation; "
+                    "refusing to skip the PoC stage silently")
             out = run_poc_generation(
                 verified, cfg=_cfg, backend=backend, repo=repo,
                 threat_md=state.get("threat_model_md", "") or "",
@@ -853,17 +859,29 @@ def scorer_node(state: ScanState) -> dict:
     return {"verified": Overwrite(out)}
 
 
+def _normalize_focus(focus: Any) -> list[str]:
+    if not focus:
+        return []
+    if isinstance(focus, str):
+        return [f.strip() for f in focus.split(",") if f.strip()]
+    return list(focus)
+
+
+def _sandbox_flag(key: str, default: bool = True) -> bool:
+    from cerberus.config import as_bool, get_config
+
+    cfg = get_config()
+    sandbox = cfg.get("sandbox")
+    sandbox = sandbox if isinstance(sandbox, dict) else {}
+    return bool(as_bool(sandbox.get(key, default)))
+
+
 def _reset_agent_scratch_phase(repo: str) -> None:
     # Hygiene only: config-gated, best-effort — NOT a security boundary.
     try:
-        from cerberus.config import as_bool, get_config
         from cerberus.sandbox import reset_agent_scratch
 
-        cfg = get_config()
-        sandbox = cfg.get("sandbox")
-        sandbox = sandbox if isinstance(sandbox, dict) else {}
-        enabled = sandbox.get("reset_agent_scratch", True)
-        if not as_bool(enabled):
+        if not _sandbox_flag("reset_agent_scratch", True):
             return
         for err in reset_agent_scratch(repo):
             print(f"[sandbox] {err}", file=sys.stderr)
@@ -873,14 +891,9 @@ def _reset_agent_scratch_phase(repo: str) -> None:
 
 def _sweep_orphan_sandboxes() -> None:
     try:
-        from cerberus.config import as_bool, get_config
         from cerberus.sandbox import sweep_orphans
 
-        cfg = get_config()
-        sandbox = cfg.get("sandbox")
-        sandbox = sandbox if isinstance(sandbox, dict) else {}
-        enabled = sandbox.get("sweep_orphans", True)
-        if not as_bool(enabled):
+        if not _sandbox_flag("sweep_orphans", True):
             return
         removed = sweep_orphans()
         if removed:
@@ -903,7 +916,7 @@ def _fan_out_hunters(state: dict, max_workers: int,
     if not payloads:
         return busy
     shared = {k: state.get(k) for k in ("repo", "threat_model_md", "focus",
-                                        "votes_override")}
+                                        "votes_override", "cascade_override")}
     from cerberus.agents.hunters import _EMPTY_PASS_STREAK
 
     seen_units: dict[str, int] = {}
@@ -1039,7 +1052,7 @@ def _fan_out_hunters(state: dict, max_workers: int,
                                       parent_stage="validation",
                                       if_changed=True)
 
-    def _route_findings(findings: list, cfg: dict) -> tuple[list, list]:
+    def _route_findings(findings: list) -> tuple[list, list]:
         try:
             gated = _evidence_gate_findings(list(findings))
             if len(gated) != len(findings):
@@ -1067,6 +1080,7 @@ def _fan_out_hunters(state: dict, max_workers: int,
         aid = "validator:" + ukey
         threat_md = merged.get("threat_model_md") or ""
         votes = merged.get("votes_override")
+        cascade = merged.get("cascade_override")
         repo = merged.get("repo") or state.get("repo", ".")
         with _bundle_lock:
             if agent_registry is not None and ukey not in validators_created:
@@ -1080,6 +1094,7 @@ def _fan_out_hunters(state: dict, max_workers: int,
                               threat_md, votes, unit, repo=repo,
                               cell_offset=cell_offset,
                               agent_registry=agent_registry,
+                              cascade=cascade,
                               _on_start=lambda _u=ukey: _flip_unit_running(_u))
         with _bundle_lock:
             pending[fut] = ("validation", p, cell_offset)
@@ -1096,7 +1111,7 @@ def _fan_out_hunters(state: dict, max_workers: int,
         efcfg = effective_config(cfg)
         size = int(efcfg["verification"]["cell_size"])
         couple = bool(efcfg["verification"]["couple_remainders"])
-        llm_items, passthrough = _route_findings(findings, cfg)
+        llm_items, passthrough = _route_findings(findings)
         buf = bundles_buf.setdefault(p["_ukey"], {"llm": [], "pt": []})
         buf["llm"].extend(llm_items)
         buf["pt"].extend(passthrough)
@@ -1215,10 +1230,9 @@ def run_scan(repo: str,
         cfg = get_config() if cfg is None else set_config(cfg)
         _sweep_orphan_sandboxes()
         state: dict[str, Any] = {"repo": repo, "cfg": cfg}
-        if _obs is not None:
-            _scan_id = _obs.start_scan(repo, cfg=cfg)
-            if _scan_id:
-                state["scan_id"] = _scan_id
+        _scan_id = _obs.start_scan(repo, cfg=cfg)
+        if _scan_id:
+            state["scan_id"] = _scan_id
 
         try:
             _agent_registry = AgentRegistry(run_id=str(repo), sink=progress,
@@ -1229,10 +1243,9 @@ def run_scan(repo: str,
             state["threat_model_override"] = threat_model_override
         if vulns_file:
             state["vulns_file"] = vulns_file
-        if isinstance(focus, str):
-            focus = [f.strip() for f in focus.split(",") if f.strip()]
+        focus = _normalize_focus(focus)
         if focus:
-            state["focus"] = list(focus)
+            state["focus"] = focus
         if votes is not None:
             state["votes_override"] = votes
         if cascade is not None:
@@ -1329,8 +1342,7 @@ def run_scan(repo: str,
             state["stage_timings"] = dict(stage_timings)
         except Exception:
             pass
-        if _obs is not None:
-            _obs.finish_scan()
+        _obs.finish_scan()
         return dict(state)
     finally:
         _PROGRESS = _prev_progress

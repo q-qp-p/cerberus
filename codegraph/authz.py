@@ -667,7 +667,7 @@ def _classify_site(tree, src: bytes, site: dict, keys, decorators=None) -> None:
     site["span"] = (start, end)
     if fn is not None:
         site["is_async"] = site["is_async"] or _ts_node_is_async(fn, src)
-        site["await_lines"] = _await_lines(tree, start, end)
+        site["await_lines"] = _await_lines(fn, start, end)
         site["wrapper"] = _has_wrapper(fn, src, decorators)
     statement = _enclosing_declaration(tree, site["line"], start, end)
     if statement is not None:
@@ -804,10 +804,11 @@ def _ts_node_is_async(node, src: bytes) -> bool:
     return bool(re.search(r"\basync\b|\bawait\b", _ts.node_text(node, src) or ""))
 
 
-def _await_lines(tree, start: int, end: int) -> set:
+def _await_lines(scope_node, start: int, end: int) -> set:
     """Line numbers of ``await`` expressions inside a span, grammar-agnostic."""
+    root = getattr(scope_node, "root_node", scope_node)
     lines: set = set()
-    for node in _walk(tree.root_node):
+    for node in _walk(root):
         if "await" in str(getattr(node, "type", "") or "").lower():
             line = _line_of(node)
             if start <= line <= end:
@@ -905,6 +906,10 @@ def _racy_pairs(sites: list[dict]) -> list[dict]:
     seen: set[tuple] = set()
     writers = [s for s in sites if s["access"] == "writer"]
     readers = [s for s in sites if s["access"] == "reader"]
+    writer_fns_by_carrier: dict = {}
+    for w in writers:
+        writer_fns_by_carrier.setdefault(w["carrier_id"], set()).add(w["function_id"])
+    multi_writer_by_carrier = {cid: len(fns) >= 2 for cid, fns in writer_fns_by_carrier.items()}
     for writer in writers:
         for reader in readers:
             if writer["carrier_id"] != reader["carrier_id"]:
@@ -915,9 +920,7 @@ def _racy_pairs(sites: list[dict]) -> list[dict]:
             if key in seen:
                 continue
             same_function = reader["function_id"] == writer["function_id"]
-            carrier_writers = [w for w in writers
-                               if w["carrier_id"] == reader["carrier_id"]]
-            multi_writer = len({w["function_id"] for w in carrier_writers}) >= 2
+            multi_writer = multi_writer_by_carrier.get(reader["carrier_id"], False)
             if same_function:
                 if reader["line"] >= writer["line"]:
                     continue

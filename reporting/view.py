@@ -208,7 +208,9 @@ def agent_status(run_dir: Path, console: Any = None) -> int:
     else:
         lines.append("no agent_summary.json found")
     if events_path.is_file():
-        lines.append(f"events: {sum(1 for _ in events_path.open())} (agents.jsonl)")
+        with events_path.open(encoding="utf-8", errors="replace") as fh:
+            n_events = sum(1 for _ in fh)
+        lines.append(f"events: {n_events} (agents.jsonl)")
     pid_path = run_dir / "scan.pid"
     if pid_path.is_file():
         lines.append(f"pid: {pid_path.read_text().strip()}")
@@ -219,21 +221,27 @@ def agent_status(run_dir: Path, console: Any = None) -> int:
 def list_runs(runs_dir: str | Path, *, limit: int = 50, console: Any = None) -> int:
     base = Path(runs_dir)
     console = console or Console()
-    runs: list[tuple[float, Path, dict]] = []
+    candidates: list[tuple[float, Path, Path]] = []
     if base.is_dir():
         for child in base.iterdir():
             if not child.is_dir():
                 continue
-            meta = _read_json(child / "scan_meta.json")
-            if not isinstance(meta, dict):
-                continue
+            meta_path = child / "scan_meta.json"
             try:
-                mtime = (child / "scan_meta.json").stat().st_mtime
+                mtime = meta_path.stat().st_mtime
             except OSError:
-                mtime = 0.0
-            runs.append((mtime, child, meta))
-    runs.sort(key=lambda x: x[0], reverse=True)
-    runs = runs[: max(1, int(limit))]
+                continue
+            candidates.append((mtime, child, meta_path))
+    candidates.sort(key=lambda x: x[0], reverse=True)
+    cap = max(1, int(limit))
+    runs: list[tuple[float, Path, dict]] = []
+    for mtime, child, meta_path in candidates:
+        meta = _read_json(meta_path)
+        if not isinstance(meta, dict):
+            continue
+        runs.append((mtime, child, meta))
+        if len(runs) >= cap:
+            break
 
     table = Table(title=f"Runs ({len(runs)})")
     table.add_column("Run", overflow="fold")

@@ -46,7 +46,6 @@ Tool modules (the micro-agent partition from the SAST tool suite design):
 """
 from __future__ import annotations
 
-from cerberus.codegraph import native
 from cerberus.codegraph.authz import (
     compare_sibling_route_security,
     find_shared_state_readers_writers,

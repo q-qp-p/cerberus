@@ -458,38 +458,52 @@ def _split_over_budget(files: list[str], weight_of: dict[str, int],
 
     if has_internal_edges:
         unassigned = set(files)
+        deg: dict[str, int] = {
+            f: sum(w for nbr, w in idx.get(f, {}).items() if nbr in unassigned)
+            for f in files
+        }
         parts: list[list[str]] = []
         weights: list[int] = []
 
+        def _remove_unassigned(node: str) -> None:
+            unassigned.remove(node)
+            for nbr, w in idx.get(node, {}).items():
+                if nbr in unassigned:
+                    deg[nbr] = deg.get(nbr, 0) - w
+
         while unassigned:
             # Seed: highest internal degree, then largest bytes, then lexical path.
-            def seed_key(f: str):
-                deg = sum(w for nbr, w in idx.get(f, {}).items() if nbr in unassigned)
-                return (-deg, -weight_of.get(f, 0), f)
-
-            seed = min(unassigned, key=seed_key)
-            unassigned.remove(seed)
+            seed = min(unassigned, key=lambda f: (-deg.get(f, 0), -weight_of.get(f, 0), f))
+            _remove_unassigned(seed)
             chunk = [seed]
             cw = weight_of.get(seed, 0)
+            cross_to_chunk: dict[str, int] = {
+                nbr: w for nbr, w in idx.get(seed, {}).items() if nbr in unassigned
+            }
 
-            while unassigned:
-                chunk_set = set(chunk)
-                candidates = []
-                for f in unassigned:
+            while unassigned and cross_to_chunk:
+                best_key = None
+                best_f = None
+                for f, cross in cross_to_chunk.items():
+                    if cross <= 0 or f not in unassigned:
+                        continue
                     fw = weight_of.get(f, 0)
                     if cw + fw > target and chunk:
                         continue
-                    cross = sum(idx.get(f, {}).get(cf, 0) for cf in chunk_set)
-                    if cross > 0:
-                        candidates.append((-cross, -fw, f))
+                    cand_key = (-cross, -fw, f)
+                    if best_key is None or cand_key < best_key:
+                        best_key = cand_key
+                        best_f = f
 
-                if not candidates:
+                if best_f is None:
                     break
-                candidates.sort()
-                best_f = candidates[0][2]
-                unassigned.remove(best_f)
+                _remove_unassigned(best_f)
+                cross_to_chunk.pop(best_f, None)
                 chunk.append(best_f)
                 cw += weight_of.get(best_f, 0)
+                for nbr, w in idx.get(best_f, {}).items():
+                    if nbr in unassigned:
+                        cross_to_chunk[nbr] = cross_to_chunk.get(nbr, 0) + w
 
             parts.append(sorted(chunk))
             weights.append(cw)

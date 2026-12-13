@@ -132,12 +132,15 @@ def _def_node(tree, start: int, end: int):
     except Exception:
         return None
     best, best_key = None, None
-    for node in _walk(root):
+
+    def _covers(n, _root):
+        s, e = _line_of(n), _end_line_of(n)
+        return bool(s) and e >= end and s <= start
+
+    for node in _ts._walk_pruned(root, _covers):
         if node.type not in _DEF_TYPES:
             continue
         s, e = _line_of(node), _end_line_of(node)
-        if not s or e < end or s > start:
-            continue
         key = (e - s, node.end_byte - node.start_byte)
         if best is None or key < best_key:
             best, best_key = node, key
@@ -332,11 +335,14 @@ def _slice_span(meta, src, text_lines, tree, signature, start, end, span_lines,
         if not (start <= focus <= end):
             meta.append(f"note: focus_line {focus} is outside node span {start}-{end}")
         if focus_keys:
+            focus_re = re.compile(
+                r"\b(?:" + "|".join(re.escape(k) for k in focus_keys) + r")\b"
+            )
             for n in range(start, min(end, len(text_lines)) + 1):
                 if n == focus:
                     continue
                 line_text = text_lines[n - 1]
-                if any(re.search(rf"\b{re.escape(k)}\b", line_text) for k in focus_keys):
+                if focus_re.search(line_text):
                     focus_rows.append(f"{n}: {_truncate_line(line_text)}")
         elif focus:
             meta.append(f"note: no identifiers parsed on focus_line {focus}")
@@ -454,8 +460,10 @@ def _iter_candidate_params(node: dict, root: str, src_cache: dict):
     if file_path not in src_cache:
         src_cache[file_path] = _read_source(root, file_path)
     src, _path = src_cache[file_path]
-    tree = (_ts.parse_source(src.decode("utf-8", errors="replace"), language)
-            if src is not None else None)
+    tree_key = ("__tree__", file_path, language)
+    if tree_key not in src_cache:
+        src_cache[tree_key] = _ts.parse_source(src, language) if src is not None else None
+    tree = src_cache[tree_key]
     if tree is not None and start:
         params = _params_from_def(tree, start, src, language)
         if params:

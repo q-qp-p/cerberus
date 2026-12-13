@@ -121,10 +121,14 @@ def _clip(text: str, width: int) -> str:
         return text
     if width == 1:
         return "…"
-    out = text
-    while out and cell_len(out) + 1 > width:
-        out = out[:-1]
-    return out + "…"
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if cell_len(text[:mid]) + 1 <= width:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo] + "…"
 
 
 def _pad(text: str, width: int) -> str:

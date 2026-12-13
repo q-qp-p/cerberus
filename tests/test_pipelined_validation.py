@@ -249,3 +249,17 @@ def test_run_scan_skips_fanout_without_payloads(monkeypatch):
     # ... but system pass still runs first in the tail: the node itself
     # gates on API key and hunter.system_pass (plan-1345 M2), not payloads.
     assert order[3] == "system_pass_node"
+
+def test_validate_inline_forwards_cascade(monkeypatch):
+    seen = {}
+
+    def fake_run_validation(findings, cfg, threat_md, votes=None, units=None,
+                            max_workers=None, repo=None, cell_offset=0,
+                            agent_registry=None, cascade=None):
+        seen["cascade"] = cascade
+        return [{**f, "status": "confirmed"} for f in findings]
+
+    monkeypatch.setattr("cerberus.agents.validator.run_validation", fake_run_validation)
+    out = g._validate_inline([_f("a")], {}, "", None, "u", cascade=True)
+    assert seen["cascade"] is True
+    assert out[0]["status"] == "confirmed"

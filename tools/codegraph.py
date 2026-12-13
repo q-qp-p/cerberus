@@ -34,6 +34,7 @@ from cerberus.codegraph import (
     find_shared_state_readers_writers,
     get_ast_slice,
     inspect_type_contract,
+    native,
     resolve_blind_spot,
     trace_effect_category,
     trace_egress_and_ssrf_targets,
@@ -97,15 +98,16 @@ def _index_gate(root: str):
     try:
         if not (Path(root) / ".codegraph").is_dir():
             return None, False
-        state = _db.index_state(root)
-    except Exception:  # pragma: no cover - index_state already degrades
+        conn = _db.connect(root)
+    except Exception:  # pragma: no cover - connect already degrades
         return None, False
-    if not state.get("available"):
-        return None, False
-    conn = _db.connect(root)
     if conn is None:
         return None, False
-    if int(state.get("refs_pending") or 0) > 0:
+    try:
+        pending = _db.refs_pending(conn)
+    except Exception:
+        return None, False
+    if pending > 0:
         return conn, False
     return conn, True
 
@@ -181,7 +183,6 @@ def framework_routes(root: str = ".", limit: int | None = None, offset: int = 0)
     if not ok:
         return _db.guidance_no_db(root)
     try:
-        from cerberus.codegraph import native
         res = native.routing_manifest(root)
         manifest = res.get("manifest") if isinstance(res, dict) else None
         entries = manifest.get("entries") if isinstance(manifest, dict) else (manifest if isinstance(manifest, list) else [])
@@ -235,7 +236,6 @@ def callers(func_name: str, root: str = ".", file: str | None = None,
     if not ok:
         return _db.guidance_no_db(root)
     try:
-        from cerberus.codegraph import native
         limit_arg = 100 if limit is None else limit
         res = native.callers_json(name, repo=root, file=file, limit=limit_arg)
         if as_json:
@@ -291,7 +291,6 @@ def callees(func_name: str, root: str = ".", file: str | None = None,
     if not ok:
         return _db.guidance_no_db(root)
     try:
-        from cerberus.codegraph import native
         limit_arg = 100 if limit is None else limit
         res = native.callees_json(name, repo=root, file=file, limit=limit_arg)
         if as_json:
@@ -340,7 +339,6 @@ def affected(node: str, root: str = ".", file: str | None = None,
         depth_cap = 3
     depth_cap = min(max(depth_cap, 1), 10)
     try:
-        from cerberus.codegraph import native
         res = native.impact(name, depth=depth_cap, repo=root, file=file)
         results = res.get("results") or []
         roots = res.get("roots") or []
@@ -387,7 +385,6 @@ def codegraph_explore(query: str, max_files: int = 5) -> str:
         query: Natural language question or symbol/file names (e.g. 'auth verify_token').
         max_files: Maximum number of files to include verbatim source from (default: 5).
     """
-    from cerberus.codegraph import native
     return native.explore(query, max_files=max_files)
 
 
@@ -402,7 +399,6 @@ def find_path(from_symbol: str, to_symbol: str) -> str:
         from_symbol: Starting function or method name (e.g. 'handle_request').
         to_symbol: Target function or sink name (e.g. 'execute_query').
     """
-    from cerberus.codegraph import native
     res = native.find_path(from_symbol, to_symbol)
     if isinstance(res, dict) and res.get("error"):
         return f"ERROR: call-path search unavailable: {res['error']}"
@@ -430,7 +426,6 @@ def impact_radius(symbol: str, depth: int = 2) -> str:
         symbol: Function, class, or variable name.
         depth: Traversal depth (default: 2).
     """
-    from cerberus.codegraph import native
     res = native.impact(symbol, depth=depth)
     if "error" in res:
         return f"Error computing impact for {symbol}: {res['error']}"
@@ -455,7 +450,6 @@ def type_hierarchy(symbol: str) -> str:
     Args:
         symbol: Class, interface, struct, or trait name.
     """
-    from cerberus.codegraph import native
     res = native.type_hierarchy(symbol)
     if res.get("error"):
         return f"ERROR: type hierarchy unavailable: {res['error']}"
@@ -498,7 +492,6 @@ def build_context(task: str, max_nodes: int = 20) -> str:
         task: Security task or focus description (e.g. 'investigate SSRF in webhook handler').
         max_nodes: Maximum symbols to include (default: 20).
     """
-    from cerberus.codegraph import native
     res = native.build_context(task, max_nodes=max_nodes)
     if "error" in res:
         return f"Context assembly error: {res['error']}"
@@ -518,7 +511,6 @@ def build_context(task: str, max_nodes: int = 20) -> str:
 @tool(parse_docstring=True)
 def detect_circular_and_dead_code() -> str:
     """Find circular dependencies and unreferenced dead code in the repository."""
-    from cerberus.codegraph import native
     res = native.circular_and_dead_code()
     if res.get("error"):
         return f"ERROR: circular/dead analysis unavailable: {res['error']}"
@@ -543,7 +535,6 @@ def get_routing_manifest() -> str:
     """Retrieve the native framework routing manifest and detected web frameworks (Next.js, Express, Django, FastAPI, Rails, etc.)."""
     import json
 
-    from cerberus.codegraph import native
     res = native.routing_manifest()
     if res.get("error"):
         return f"ERROR: routing manifest unavailable: {res['error']}"
