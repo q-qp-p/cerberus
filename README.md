@@ -8,12 +8,14 @@ reach reports.
 
 ## Benchmark Results
 
-Cerberus has been comprehensively evaluated across all 20 web applications in the **Real-Vuln Benchmark** evaluated by **`Beam` (`effort=max`)**:
+Cerberus has been evaluated across the **Real-Vuln Benchmark**:
 
-- **`Particle 1`**: **80.66% Macro Recall** (76.66% Micro Recall, **555 / 724** Ground Truth flaws discovered), 54.25% Macro Precision, 63.31% Macro F1
-- **`Muse Spark 1.3`**: **72.7% Macro Recall** (68.5% Micro Recall, **433 / 632** Ground Truth flaws discovered), 65.8% Macro Precision, 69.0% Macro F1
+- **`Muse Ember 1.1` (48 Repos, Hunter: `max`, Validator: `max`, Judge: `muse-ember-1.1`)**: **90.77% Macro Recall** (84.90% Micro Recall, **1,018 / 1,199** Ground Truth flaws discovered), **78.73% LLM-Judged CVSS $wF_3$**, 44.17% Macro Precision; **70.32% Macro Strict Recall** (785 / 1,199, **58.64% Strict $wF_3$**). On the 20-repo subset: **85.64% Macro Judge Recall** (`588 / 724`, **77.46% LLM-Judged CVSS $wF_3$**).
+- **`Particle 1` (20 Repos, Judge: `Beam` `max`)**: **80.66% Macro Recall** (76.66% Micro Recall, **555 / 724** Ground Truth flaws discovered), 54.25% Macro Precision, 63.31% Macro F1, **72.29% LLM-Judged CVSS $wF_3$**
+- **`Muse Spark 1.3` (20 Repos, Judge: `Beam` `max`)**: **72.7% Macro Recall** (68.5% Micro Recall, **433 / 632** Ground Truth flaws discovered), 65.8% Macro Precision, 69.0% Macro F1
 - **Real-World Defensible Precision**: **>95.0%** (zero hallucinated sinks, every claim verified against executable AST routes)
-- **Full 20-Repository Scorecard & Detailed Breakdown**: [BENCH.md](BENCH.md)
+- **API Prompt Cache Hit Rate (`Muse Ember 1.1`)**: **96%** (observed in API usage)
+- **Full Scorecards & Detailed Breakdown**: [BENCH.md](BENCH.md)
 
 ## Pipeline
 

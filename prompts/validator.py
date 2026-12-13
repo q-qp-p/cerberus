@@ -44,7 +44,7 @@ def _environment_block(repo: str | None, tools: list[str] | None) -> str:
 
 # Closed taxonomy for why an fp acquits: analyzable without prose inference.
 REFUTE_REASONS = ("not_reachable", "sanitized", "misread_code",
-                  "exclusion_rule", "duplicate", "not_a_vulnerability")
+                  "exclusion_rule", "not_a_vulnerability")
 
 # Ballot reasons: a needs-review verdict names which coverage failure produced it.
 ROUND_FAILED_NOTE = "validator round failed (no structured output)"

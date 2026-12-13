@@ -32,7 +32,7 @@ Assign severity only to confirmed findings, anchored to demonstrated impact:
 - low — disclosure of non-secret internals, missing cookie security flags, or internal error leaks.
 - info — minimal-impact observation (never assign severity='info' to a confirmed vulnerability; assign severity='low').
 
-When status='fp', set control_type: 'sanitizer' for input neutralization, 'auth_check' if an auth gate protects the sink, else 'none'. Set refute_reason to one of: 'not_reachable', 'sanitized', 'misread_code', 'exclusion_rule', 'duplicate', 'not_a_vulnerability'.
+When status='fp', set control_type: 'sanitizer' for input neutralization, 'auth_check' if an auth gate protects the sink, else 'none'. Set refute_reason to one of: 'not_reachable', 'sanitized', 'misread_code', 'exclusion_rule', 'not_a_vulnerability'.
 When status='confirmed', set conditions to any prerequisite setup required for exploitation (e.g. auth role, config flag, environment state), and give patch_summary as the narrowest source change enforcing the security invariant.
 
 A real bug with messy preconditions is still real: confirm it when the code shows the sink reachable and unguarded.
