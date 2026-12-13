@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import logging
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -236,15 +237,41 @@ def _compact_finding(f: dict) -> dict:
         "evidence", "poc", "conditions")}
 
 
-def _validate_unit_batch(group_name: str, items: list[dict], cfg: dict,
-                          threat_md: str = "", n_votes: int = 1,
-                          repo: str | None = None,
-                          cell_no: int = 0,
-                          agent_registry: Any = None) -> list[dict]:
+def _validator_agent_name(group_name: str, cell_no: int, vote: int) -> str:
+    """Agent/scratchpad name unique per (unit, cell, vote), at most 60 chars.
+
+    The cell/vote suffix is never truncated away: only the group segment
+    shrinks to fit. A short hash of the full group name keeps names distinct
+    when truncation (long unit names sharing a prefix) or scratch-dir
+    sanitisation in ``deep._resolve_scratch_dir`` (e.g. ``a/b`` vs ``a_b``)
+    would otherwise merge two different units onto one scratchpad.
+    """
+    group = str(group_name or "")
+    suffix = f"-c{cell_no + 1}-v{vote}"
+    digest = hashlib.sha256(
+        group.encode("utf-8", errors="replace")).hexdigest()[:8]
+    prefix = "validator-"
+    budget = 60 - len(prefix) - len(suffix) - len(digest) - 1
+    group_part = group[:max(0, budget)]
+    if group_part:
+        return f"{prefix}{group_part}-{digest}{suffix}"
+    return f"{prefix}{digest}{suffix}"
+
+
+def _make_cell_vote_runner(
+    group_name: str, items: list[dict], cfg: dict,
+    threat_md: str = "", n_votes: int = 1,
+    repo: str | None = None, cell_no: int = 0,
+    agent_registry: Any = None,
+):
+    """Prepare one validation cell and return ``(run_one_vote, finalize, close)``.
+
+    Each (cell, vote) gets its own agent and scratchpad name (see
+    :func:`_validator_agent_name`) so votes can execute in a flat pool
+    alongside other cells without sharing mutable state.
+    """
     from cerberus.config import get_model_kwargs
 
-    if not items:
-        return []
     try:
         cell_no = max(0, int(cell_no or 0))
     except (TypeError, ValueError):
@@ -255,90 +282,98 @@ def _validate_unit_batch(group_name: str, items: list[dict], cfg: dict,
     mk = sanitize_model_kwargs(model_kwargs)
     _timeout = int(cfg["timeout"])
     _max_retries = int(cfg["max_retries"])
-
-    ballots: dict[str, list[dict]] = {str(f.get("id")): [] for f in items}
     n_votes = max(1, min(5, int(n_votes or 1)))
-    # Cells are split upstream at cell_size; each cell is one LLM call per vote.
 
-    # Backend resolved once like hunters._run_unit (fail-soft).
+    # Backend resolved once; docker-mode failures fail closed in _acquire_backend.
+    from cerberus.agents.deep import build_deep_agent, make_llm, run_structured
     from cerberus.agents.toolsets import graph_tools
+    from cerberus.prompts.validator import VerdictBatch, build_batch_task
     from cerberus.sandbox import _acquire_backend, close_backend
+
     backend = (_acquire_backend(cfg, repo,
                                 label=f"validator-{group_name}") if repo else None)
     try:
         tools = graph_tools()
         tool_names = [getattr(t, "name", None) or getattr(t, "__name__", "tool")
                       for t in tools]
-        # One agent build and one prompt build for every vote of this cell.
-        from cerberus.agents.deep import build_deep_agent, make_llm, run_structured
-        from cerberus.prompts.validator import VerdictBatch, build_batch_task
         payload = [_compact_finding(f) for f in items]
         msg = build_batch_task(group_name, threat_md, payload,
                                repo=repo, tools=tool_names)
         msg_kb = len(msg.encode("utf-8")) // 1024
+    except BaseException:
+        close_backend(backend)
+        raise
+
+    def _run_one_vote(_round: int) -> tuple[Any, list[dict]]:
+        _vote = _round + 1
+        vote_name = _validator_agent_name(group_name, cell_no, _vote)
+        _stage_line(f"[validator] unit '{group_name}' cell {cell_no + 1}: "
+                    f"{len(payload)} findings, {msg_kb} KB, "
+                    f"vote {_vote}/{n_votes}...")
+        # One registry handle per LLM call: validator:<unit>:cN:vM
+        _aid = f"validator:{cell_scope}:v{_vote}"
+        if agent_registry is not None:
+            agent_registry.transition(
+                _aid, AgentState.running, role="validator",
+                unit=group_name, parent_stage="validation",
+                model=mk.get("model"))
+
         agent = runner(
-            f"agent validator-{group_name}",
-            lambda: build_deep_agent(
+            f"agent {vote_name}",
+            lambda vn=vote_name: build_deep_agent(
                 make_llm(mk, timeout=_timeout, max_retries=_max_retries),
                 system_prompt=VALIDATOR_SYSTEM, tools=tools,
                 response_format=VerdictBatch,
-                name=f"validator-{group_name}"[:60],
+                name=vn,
                 backend=backend, root_dir=repo,
                 scratchpad=True),
             default=None, logger=_logger)
-        for _round in range(n_votes):
-            _vote = _round + 1
-            _stage_line(f"[validator] unit '{group_name}' cell {cell_no + 1}: "
-                        f"{len(payload)} findings, {msg_kb} KB, "
-                        f"vote {_vote}/{n_votes}...")
-            # One registry handle per LLM call: validator:<unit>:cN:vM
-            _aid = f"validator:{cell_scope}:v{_vote}"
+
+        def _call_validator_structured(vn=vote_name, v=_vote, ag=agent) -> tuple[Any, str]:
+            return run_structured(
+                mk, VerdictBatch, VALIDATOR_SYSTEM, msg,
+                timeout=_timeout,
+                max_retries=_max_retries,
+                name=vn,
+                root_dir=repo, tools=tools, backend=backend,
+                trace_suffix=f"{cell_scope}:v{v}",
+                meta_extra={"unit": str(group_name),
+                            "cell": str(cell_no + 1),
+                            "vote": str(v)},
+                agent=ag)
+
+        parsed: Any = None
+        verdicts: list[dict] = []
+        try:
+            parsed, _raw = runner(
+                "validator batch", _call_validator_structured,
+                default=EMPTY_STRUCTURED, logger=_logger)
+            verdicts = [v for v in structured_items(parsed, field="verdicts")
+                        if v.get("id")]
+        except Exception as e:
             if agent_registry is not None:
                 agent_registry.transition(
-                    _aid, AgentState.running, role="validator",
+                    _aid, AgentState.failed, role="validator",
                     unit=group_name, parent_stage="validation",
-                    model=mk.get("model"))
+                    error=type(e).__name__)
+            raise
+        if agent_registry is not None:
+            if verdicts:
+                agent_registry.transition(
+                    _aid, AgentState.succeeded, role="validator",
+                    unit=group_name, parent_stage="validation",
+                    message=f"{len(verdicts)} verdicts")
+            else:
+                agent_registry.transition(
+                    _aid, AgentState.failed, role="validator",
+                    unit=group_name, parent_stage="validation",
+                    error=("no structured output" if parsed is None
+                           else "no verdicts"))
+        return parsed, verdicts
 
-            def _call_validator_structured() -> tuple[Any, str]:
-                return run_structured(
-                    mk, VerdictBatch, VALIDATOR_SYSTEM, msg,
-                    timeout=_timeout,
-                    max_retries=_max_retries,
-                    name=f"validator-{group_name}"[:60],
-                    root_dir=repo, tools=tools, backend=backend,
-                    trace_suffix=f"{cell_scope}:v{_vote}",
-                    meta_extra={"unit": str(group_name),
-                                "cell": str(cell_no + 1),
-                                "vote": str(_vote)},
-                    agent=agent)
-
-            parsed: Any = None
-            verdicts: list[dict] = []
-            try:
-                parsed, _raw = runner(
-                    "validator batch", _call_validator_structured,
-                    default=EMPTY_STRUCTURED, logger=_logger)
-                verdicts = [v for v in structured_items(parsed, field="verdicts")
-                            if v.get("id")]
-            except Exception as e:
-                if agent_registry is not None:
-                    agent_registry.transition(
-                        _aid, AgentState.failed, role="validator",
-                        unit=group_name, parent_stage="validation",
-                        error=type(e).__name__)
-                raise
-            if agent_registry is not None:
-                if verdicts:
-                    agent_registry.transition(
-                        _aid, AgentState.succeeded, role="validator",
-                        unit=group_name, parent_stage="validation",
-                        message=f"{len(verdicts)} verdicts")
-                else:
-                    agent_registry.transition(
-                        _aid, AgentState.failed, role="validator",
-                        unit=group_name, parent_stage="validation",
-                        error=("no structured output" if parsed is None
-                               else "no verdicts"))
+    def _finalize(round_results: list[tuple[Any, list[dict]]]) -> list[dict]:
+        ballots: dict[str, list[dict]] = {str(f.get("id")): [] for f in items}
+        for parsed, verdicts in round_results:
             covered: set[str] = set()
             for v in verdicts:
                 vid = str(v.get("id", ""))
@@ -353,21 +388,46 @@ def _validate_unit_batch(group_name: str, items: list[dict], cfg: dict,
                 vid = str(ballot.get("id", ""))
                 if vid in ballots:
                     ballots[vid].append(ballot)
+
+        out: list[dict] = []
+        for f in items:
+            vid = str(f.get("id"))
+            votes = ballots.get(vid, [])
+            if not votes:
+                # Batch reply omitted this id: fail open, never crash.
+                out.append(_degraded_finding(f, "no validator verdicts"))
+                continue
+            merged_votes = [_merge_verdict(dict(f), v) for v in votes]
+            out.append(_majority_verdict(f, merged_votes))
+        return out
+
+    return _run_one_vote, _finalize, lambda: close_backend(backend)
+
+
+def _validate_unit_batch(group_name: str, items: list[dict], cfg: dict,
+                          threat_md: str = "", n_votes: int = 1,
+                          repo: str | None = None,
+                          cell_no: int = 0,
+                          agent_registry: Any = None) -> list[dict]:
+    if not items:
+        return []
+    n_votes = max(1, min(5, int(n_votes or 1)))
+    cfg = effective_config(cfg)
+    run_one_vote, finalize, close_fn = _make_cell_vote_runner(
+        group_name, items, cfg, threat_md=threat_md,
+        n_votes=n_votes, repo=repo, cell_no=cell_no,
+        agent_registry=agent_registry)
+    try:
+        if n_votes == 1:
+            round_results = [run_one_vote(0)]
+        else:
+            pool_workers = min(n_votes, max(1, int(cfg.get("concurrency") or n_votes)))
+            with ThreadPoolExecutor(max_workers=pool_workers) as vote_pool:
+                futs = [vote_pool.submit(run_one_vote, r) for r in range(n_votes)]
+                round_results = [fut.result() for fut in futs]
     finally:
-        close_backend(backend)
-    out: list[dict] = []
-    for f in items:
-        vid = str(f.get("id"))
-        votes = ballots.get(vid, [])
-        if not votes:
-            # Batch reply omitted this id: fail open, never crash.
-            out.append(_degraded_finding(f, "no validator verdicts"))
-            continue
-        merged_votes = []
-        for v in votes:
-            merged_votes.append(_merge_verdict(dict(f), v))
-        out.append(_majority_verdict(f, merged_votes))
-    return out
+        close_fn()
+    return finalize(round_results)
 
 
 def _degraded_finding(f: dict, note: str) -> dict:
@@ -576,16 +636,68 @@ def _run_validation_cells(planned, workers: int, *, cfg: dict, n_votes: int,
 
     try:
         max_workers = max(1, int(workers))
-        results = []
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [executor.submit(_safe, t) for t in tasks]
-            for fut in futures:
-                try:
-                    results.append(fut.result())
-                except Exception as e:
-                    if is_fatal_error(e):
-                        raise
-                    results.append(e)
+        use_flat_votes = (
+            n_votes > 1
+            and _run_cell is _ORIG_RUN_CELL
+            and _validate_unit_batch is _ORIG_VALIDATE_UNIT_BATCH
+        )
+        if not use_flat_votes:
+            results = []
+            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                futures = [executor.submit(_safe, t) for t in tasks]
+                for fut in futures:
+                    try:
+                        results.append(fut.result())
+                    except Exception as e:
+                        if is_fatal_error(e):
+                            raise
+                        results.append(e)
+        else:
+            # Flat pool: submit every (cell, vote) task to the single pool
+            # bounded by max_workers (no nested ThreadPoolExecutor).
+            prepared: dict[tuple[int, int], tuple[Any, Any, Any]] = {}
+            results = []
+            try:
+                for key in tasks:
+                    gi, cidx = key
+                    _name, _items, _origins, _direct, cells = planned[gi]
+                    _idx, cell_items = cells[cidx]
+                    _stage_line(f"[validator] unit '{_name}' cell {cidx + 1}/{len(cells)}: "
+                                f"{len(cell_items)} findings, {n_votes} vote(s)...")
+                    prepared[key] = _make_cell_vote_runner(
+                        _name, cell_items, cfg, threat_md=threat_md,
+                        n_votes=n_votes, repo=repo,
+                        cell_no=cidx + cell_offset,
+                        agent_registry=agent_registry)
+
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    vote_futs: dict[tuple[int, int], list[Any]] = {
+                        key: [executor.submit(prepared[key][0], r) for r in range(n_votes)]
+                        for key in tasks
+                    }
+                    for key in tasks:
+                        gi, cidx = key
+                        _idx, cell_items = planned[gi][4][cidx]
+                        _run_one, finalize, _close = prepared[key]
+                        try:
+                            round_results = [fut.result() for fut in vote_futs[key]]
+                            res = finalize(round_results)
+                            if not isinstance(res, list) or len(res) != len(cell_items):
+                                raise ValueError("misaligned batch result")
+                            results.append(res)
+                        except Exception as e:
+                            if is_fatal_error(e):
+                                raise
+                            results.append([
+                                _degraded_finding(f, f"cell fallback ({type(e).__name__})")
+                                for f in cell_items
+                            ])
+            finally:
+                for _run_one, _fin, close_fn in prepared.values():
+                    try:
+                        close_fn()
+                    except Exception:
+                        pass
     except Exception as e:
         if is_fatal_error(e):
             raise
@@ -600,6 +712,10 @@ def _run_validation_cells(planned, workers: int, *, cfg: dict, n_votes: int,
             continue
         cell_out[key] = res if isinstance(res, list) else _fallback(*key)
     return cell_out
+
+
+_ORIG_VALIDATE_UNIT_BATCH = _validate_unit_batch
+_ORIG_RUN_CELL = _run_cell
 
 
 def _reassemble_validation(planned, gated: list[dict],

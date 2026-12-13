@@ -443,3 +443,116 @@ def test_cascade_verification_flow(monkeypatch):
     statuses = {f["id"]: f["status"] for f in out}
     assert statuses == {"f1": "confirmed", "f2": "confirmed", "f3": "fp"}
 
+
+def _fake_deep_stack(monkeypatch, *, barrier=None, delay=0.0,
+                     verdict_ids=("f1",)):
+    """Fake deep stack recording agent names and concurrent structured calls."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from cerberus.agents import deep
+
+    state = SimpleNamespace(built_names=[], lock=threading.Lock(),
+                            active=0, peak=0)
+    monkeypatch.setattr(deep, "make_llm", lambda *a, **k: object())
+
+    def fake_build(*args, **kwargs):
+        with state.lock:
+            state.built_names.append(kwargs.get("name", ""))
+        return SimpleNamespace(name=kwargs.get("name", ""))
+
+    def fake_run(mk, schema, sys_p, msg, **kwargs):
+        if barrier is not None:
+            barrier.wait()
+        with state.lock:
+            state.active += 1
+            state.peak = max(state.peak, state.active)
+        try:
+            if delay:
+                time.sleep(delay)
+            return {"verdicts": [{"id": fid, "status": "confirmed",
+                                  "confidence": 0.9, "evidence": "ok"}
+                                 for fid in verdict_ids]}, ""
+        finally:
+            with state.lock:
+                state.active -= 1
+
+    monkeypatch.setattr(deep, "build_deep_agent", fake_build)
+    monkeypatch.setattr(deep, "run_structured", fake_run)
+    return state
+
+
+def test_validate_unit_batch_runs_votes_in_parallel_with_distinct_scratchpads(monkeypatch):
+    import threading
+
+    from cerberus.agents import validator
+
+    state = _fake_deep_stack(
+        monkeypatch, barrier=threading.Barrier(3, timeout=2.0))
+    built_names = state.built_names
+
+    out = validator._validate_unit_batch(
+        "u", [_f(id="f1")], {}, threat_md="", n_votes=3)
+
+    # One distinct agent/scratchpad name per vote, cell suffix intact.
+    assert len(built_names) == 3
+    assert len(set(built_names)) == 3
+    assert {name.rsplit("-c1-", 1)[-1] for name in built_names} == {"v1", "v2", "v3"}
+    assert all(name.startswith("validator-u-") and len(name) <= 60
+               for name in built_names)
+    assert len(out) == 1
+    assert out[0]["status"] == "confirmed"
+
+
+def test_validator_agent_name_distinct_per_cell_vote_and_colliding_groups():
+    from cerberus.agents import validator
+
+    # Every (cell, vote) pair gets a distinct name with its suffix intact.
+    names = {(cell_idx, vote_no): validator._validator_agent_name(
+        "u", cell_idx, vote_no)
+        for cell_idx in range(3) for vote_no in (1, 2, 3)}
+    assert len(set(names.values())) == 9
+    for (cell_idx, vote_no), name in names.items():
+        assert name.endswith(f"-c{cell_idx + 1}-v{vote_no}")
+        assert len(name) <= 60
+
+    # Long groups sharing the prefix that survives truncation stay distinct.
+    long_a = validator._validator_agent_name("a" * 80 + "-one", 0, 1)
+    long_b = validator._validator_agent_name("a" * 80 + "-two", 0, 1)
+    assert long_a != long_b
+    assert long_a.endswith("-c1-v1") and long_b.endswith("-c1-v1")
+    assert len(long_a) <= 60 and len(long_b) <= 60
+
+    # Groups that sanitise to the same scratch segment (deep._resolve_scratch_dir
+    # maps non-alphanumerics to "_") also stay distinct after sanitisation.
+    def _scratch_segment(name):
+        return "".join(ch if ch.isalnum() or ch in ("-", "_") else "_"
+                       for ch in name)
+
+    slash = validator._validator_agent_name("a/b", 0, 1)
+    underscore = validator._validator_agent_name("a_b", 0, 1)
+    assert slash != underscore
+    assert _scratch_segment(slash) != _scratch_segment(underscore)
+
+
+def test_run_validation_cells_flat_pool_respects_worker_cap(monkeypatch):
+    from cerberus.agents import validator
+
+    state = _fake_deep_stack(
+        monkeypatch, delay=0.03, verdict_ids=("f1", "f2"))
+    findings = [_f(id="f1"), _f(id="f2", cwe="CWE-78", path="b.py")]
+    out = validator.run_validation(
+        findings, {"verification": {"cell_size": 1, "votes": 3}},
+        max_workers=2, votes=3)
+
+    assert state.peak <= 2
+    assert [f["status"] for f in out] == ["confirmed", "confirmed"]
+    # cell_size=1 over one "global" unit => 2 cells x 3 votes, all with
+    # distinct agent/scratchpad names (no (cell, vote) sharing across cells).
+    built_names = state.built_names
+    assert len(built_names) == 6
+    assert len(set(built_names)) == 6
+    assert {name[name.rindex("-c") + 1:] for name in built_names} == {
+        "c1-v1", "c1-v2", "c1-v3", "c2-v1", "c2-v2", "c2-v3"}
+

@@ -87,10 +87,13 @@ def test_validate_unit_batch_scope_per_vote(monkeypatch):
 
     out = vmod._validate_unit_batch("pages", [finding, dict(finding, id="b")],
                                     {}, threat_md="", n_votes=2)
-    assert [c["trace_suffix"] for c in calls] == [
-        "pages:c1:v1", "pages:c1:v2"]
-    assert calls[0]["meta_extra"] == {"unit": "pages", "cell": "1", "vote": "1"}
-    assert calls[1]["meta_extra"]["vote"] == "2"
+    # Votes run in parallel, so completion/entry order is not guaranteed;
+    # assert the per-vote scope mapping instead of call order.
+    by_suffix = {c["trace_suffix"]: c for c in calls}
+    assert sorted(by_suffix) == ["pages:c1:v1", "pages:c1:v2"]
+    assert by_suffix["pages:c1:v1"]["meta_extra"] == {
+        "unit": "pages", "cell": "1", "vote": "1"}
+    assert by_suffix["pages:c1:v2"]["meta_extra"]["vote"] == "2"
     assert len(out) == 2
 
     # Inactive-config identity is asserted via real run_structured above;
