@@ -3,7 +3,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from cerberus import threat as th
 from cerberus.agents.hunters import _cand_ctx
 from cerberus.partitioning.llm import _structure_context

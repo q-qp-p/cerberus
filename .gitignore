@@ -10,3 +10,4 @@ runs/
 scratch/
 *.egg-info/
 .cerberus/
+output/

@@ -100,11 +100,6 @@ def trace_effect_category(function_node_id: str, category: str,
         return _common._cap_chars(
             f"ERROR: unknown category {category!r}; expected one of: "
             + ", ".join(sorted(_KNOWN_CATEGORIES)))
-    if cat == "network":
-        return _common._cap_chars(
-            "ERROR: category 'network' has URL-shaped parts that "
-            "trace_egress_and_ssrf_targets renders specifically — call "
-            "that tool instead")
 
     _conn, node, error = _common.tool_gate(root, node_id=function_node_id)
     if error:

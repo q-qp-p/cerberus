@@ -68,7 +68,7 @@ packages = [
 ]
 
 [tool.setuptools.package-data]
-cerberus = ["config/*.yaml", "rules/**/*.yaml"]
+cerberus = ["config/*.yaml", "rules/**/*.yaml", "skills/**"]
 "cerberus.prompts" = ["templates/**/*.md"]
 "cerberus.sandbox" = ["docker/**"]
 
@@ -87,8 +87,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["S", "B", "SIM", "RUF012", "E741", "F841", "RUF059", "UP007", "F811", "F401"]
+"tests/*" = ["B", "SIM", "RUF012", "E741", "F841", "RUF059", "UP007", "F811", "F401"]
 "tools/codegraph.py" = ["F401"]
 "threat/__init__.py" = ["F401"]
-"codegraph/__init__.py" = ["F401"]
 "agents/validator.py" = ["B023"]

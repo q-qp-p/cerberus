@@ -118,8 +118,9 @@ def test_cmd_threat_model_attaches_signal_paths(tmp_path, monkeypatch, capsys):
 
 
 def test_cmd_runs_lists_metadata(tmp_path, capsys):
-    from cerberus.cli import cmd_runs
     import argparse
+
+    from cerberus.cli import cmd_runs
 
     runs_dir = tmp_path / "runs"
     runs_dir.mkdir()

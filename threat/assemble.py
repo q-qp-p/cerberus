@@ -192,8 +192,8 @@ def _merge_plan(repo: str, blocks: dict[str, str], plan: dict,
         "7. Provenance": provenance,
         "8. Recommended mitigations": section8,
     }
-    meta["threat_rows"] = len(_parse_threats(render_md(sections, repo)))
     out = render_md(sections, repo)
+    meta["threat_rows"] = len(_parse_threats(out))
     # Carried from the draft verbatim: a re-enrichment must never wipe the
     # machine-owned sections a past scan proved.
     for name in MACHINE_SECTIONS:

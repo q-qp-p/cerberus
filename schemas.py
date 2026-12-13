@@ -8,7 +8,7 @@ and ``triage``.
 """
 from __future__ import annotations
 
-from typing import Literal, TypedDict
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,76 +23,6 @@ MERGE_PRIO = {status: -rank for status, rank in REPORT_STATUS_ORDER.items()}
 STATUS_TITLES = (("confirmed", "Confirmed"), ("needs-review", "Needs review"))
 
 MAJORITY_WINNER_ORDER = ("confirmed", "fp")
-
-
-class TaintDict(TypedDict, total=False):
-    source: str
-    sink: str
-    path: list[str]
-
-
-class EvidenceRefDict(TypedDict, total=False):
-    file: str
-    line: int
-    note: str
-
-
-class PocReceiptDict(TypedDict, total=False):
-    runs: int
-    successes: int
-    control_status: Literal["passed", "violated", "invalid", "skipped"]
-    outputs: list[str]
-    error: str | None
-    stamped_by: str
-
-
-class PocItemDict(TypedDict, total=False):
-    approach: str
-    command: str
-    script: str
-    script_path: str
-    host_path: str
-    observed_output: str
-    filename: str
-    language: str
-    expected: str
-    control: str
-    runs: int
-    successes: int
-    flaky: bool
-    status: Literal["proven", "attempted", "blocked", "planned"]
-    blocker: str
-    receipt: PocReceiptDict
-
-
-class FindingDict(TypedDict, total=False):
-    """The canonical vulnerability finding dictionary representation."""
-    id: str
-    title: str
-    cwe: str
-    severity: Literal["critical", "high", "medium", "low", "info"]
-    confidence: float
-    path: str
-    start_line: int
-    end_line: int
-    snippet: str
-    taint: TaintDict
-    refs: list[EvidenceRefDict]
-    rationale: str
-    evidence: str
-    status: Literal["needs-review", "confirmed", "fp"]
-    hunter_evidence: str
-    hunter_snippet: str
-    control_type: str
-    patch_summary: str
-    patch: str
-    duplicate_of: str
-    triage: dict
-    cvss: float
-    rank: int
-    fallback_note: str
-    poc: PocItemDict
-    conditions: list[str]
 
 
 class Taint(BaseModel):

@@ -260,13 +260,11 @@ def _process_poc_batch(batch_findings: list[dict], cfg: dict, backend: Any,
             agent_registry.transition(aid, AgentState.succeeded, parent_stage="poc_generator")
 
     except Exception as exc:
-        if is_fatal_error(exc):
-            if agent_registry is not None:
-                agent_registry.transition(aid, AgentState.failed, parent_stage="poc_generator", error=str(exc))
-            raise
-        _logger.warning("PoC generation failed for batch %s: %s", batch_idx, exc)
         if agent_registry is not None:
             agent_registry.transition(aid, AgentState.failed, parent_stage="poc_generator", error=str(exc))
+        if is_fatal_error(exc):
+            raise
+        _logger.warning("PoC generation failed for batch %s: %s", batch_idx, exc)
 
     return batch_findings
 

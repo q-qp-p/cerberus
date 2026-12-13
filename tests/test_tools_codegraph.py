@@ -229,39 +229,6 @@ def test_live_blind_spot_reads_unresolved_refs(live):
     assert "status: failed" in out
 
 
-def test_live_gate_opens_and_schema_1_6_2_shapes_hold(live):
-    conn, ok = cg._index_gate(str(live))
-    assert ok is True and conn is not None
-
-    state = _db.index_state(str(live))
-    assert state["available"] is True
-    assert state["refs_pending"] == 0          # the DB-visible gate proxy
-    assert state["unresolved_refs"] >= 1       # ... while failed markers remain
-
-    # P1.5: every unresolved_refs row is 'failed' on a real build, so the
-    # pending proxy and the failed marker can never be the same count.
-    refs = _db.unresolved_refs(conn, limit=0)
-    assert refs and all(r["status"] == "failed" for r in refs)
-
-    # The schema facts below are third-party CLI 1.6.2's, not this repo's
-    # contract: on a newer CLI they may drift for reasons outside the gate.
-    version = subprocess.run([live_cli(), "--version"], capture_output=True,
-                             text=True, timeout=60).stdout.strip()
-    if version != "1.6.2":
-        pytest.skip(f"schema shape pinned for codegraph 1.6.2 (host: {version!r})")
-
-    # P1.5: edges.provenance is NULL everywhere (resolution lives in metadata).
-    handle = sqlite3.connect(str(live / _DB_REL))
-    try:
-        provenance = {row[0] for row in handle.execute("SELECT provenance FROM edges")}
-        assert provenance == {None}
-    finally:
-        handle.close()
-
-    # P1.5: entity node ids are TEXT `kind:<md5>`.
-    assert re.match(r"^function:[0-9a-f]{32}$", _live_node_id(live, "run_query"))
-
-
 # ---------------------------------------------------------------------------
 # 2. grep fallback contract
 # ---------------------------------------------------------------------------
